@@ -18,18 +18,29 @@ import { normalizeBondTicker } from '@/lib/bonds/ticker-normalize';
 import type { BrokerCode, Position } from '@/lib/schema';
 import type { ClienteSummary } from '@/lib/views/cliente-summary';
 import {
-  arsFromUsdExpr,
-  baseConsolidadaArsFormula,
-  baseConsolidadaUsdFormula,
+  BASE_SHEET,
+  CCL_CELL,
   cellRef,
   cellRefRel,
+  colLetter,
+  FECHA_CIERRE_CELL,
+  MEP_CELL,
   pctOfTotalExpr,
   PORTFOLIO_SHEET,
   registerTcNamedRange,
   setFormula,
   type PortfolioSheetMeta,
-  TC_REF,
 } from './excel-formula-helpers';
+import {
+  BASE_COL,
+  baseArsFormula,
+  baseUsdFormula,
+  excelDateFromUtc,
+  sumifBase,
+  sumifsBase,
+  ymdToLocalDate,
+  type CloseLine,
+} from './close-book';
 
 const ALL_BROKER_CODES: BrokerCode[] = ['MS', 'NETX360', 'GMA', 'IEB'];
 
@@ -95,7 +106,8 @@ export async function exportPortfolioWorkbook(
   const buffer = await buildPortfolioWorkbookBuffer(
     positions,
     options?.fxUsdArs ?? null,
-    options?.bondFlowViewMode ?? 'normal'
+    options?.bondFlowViewMode ?? 'normal',
+    { fechaCierre: options?.fechaCierre, ccl: options?.ccl }
   );
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const url = URL.createObjectURL(blob);
@@ -109,37 +121,56 @@ export async function exportPortfolioWorkbook(
 export async function buildPortfolioWorkbookBuffer(
   positions: Position[],
   fxUsdArs: number | null,
-  bondFlowViewMode: BondFlowViewMode = 'normal'
+  bondFlowViewMode: BondFlowViewMode = 'normal',
+  close?: { fechaCierre?: string | null; ccl?: number | null; today?: string }
 ): Promise<ArrayBuffer> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'consolidador-tenencias';
   workbook.created = new Date();
 
-  const payload = await buildPortfolioExportPayload(positions, fxUsdArs, bondFlowViewMode);
+  const payload = await buildPortfolioExportPayload(positions, fxUsdArs, bondFlowViewMode, close);
   const tc = payload.exchangeRateUsed;
+  const ccl = payload.close.ccl;
   const totalUSD = payload.totals.totalUSD;
   const consolidated = payload.consolidatedInstruments;
   const executiveSummary = payload.executiveSummary;
 
-  const portfolioMeta = buildPortfolioConsolidado(workbook, consolidated, executiveSummary, totalUSD, tc);
+  const portfolioMeta = buildPortfolioConsolidado(
+    workbook,
+    consolidated,
+    executiveSummary,
+    totalUSD,
+    tc,
+    ccl,
+    payload.close.fechaCierre
+  );
   registerTcNamedRange(workbook);
-  buildBaseConsolidada(workbook, positions, tc);
-  buildResumenEjecutivo(workbook, executiveSummary, tc, portfolioMeta);
+  buildBaseConsolidada(workbook, payload.close.lines);
+  buildResumenEjecutivo(workbook, executiveSummary, tc, ccl, portfolioMeta);
 
   const dist = payload.distribution;
-  buildSummarySheet(workbook, 'Por_Asset_Class', 'Distribución por Clase de Activo (schema)', dist.byAssetClass, tc);
-  buildSummarySheet(workbook, 'Por_Asset_Type', 'Distribución por Forma Legal / tipo', dist.byFormaLegal, tc);
-  buildSummarySheet(workbook, 'Por_Sector', 'Exposición local vs offshore (custodio)', dist.byLocalVsOffshore, tc);
-  buildSummarySheet(workbook, 'Por_Pais', 'Distribución por País de Emisor', dist.byPaisEmisor, tc);
-  buildSummarySheet(workbook, 'Por_Moneda', 'Distribución por Moneda / subtipo', dist.byMoneda, tc);
-  buildSummarySheet(workbook, 'Por_Broker', 'Distribución por Broker / Custodio', dist.byBroker, tc);
+  const classMeta = buildSummarySheet(workbook, 'Por_Asset_Class', 'Distribución por Clase de Activo', dist.byAssetClass, BASE_COL.clase);
+  const typeMeta = buildSummarySheet(workbook, 'Por_Asset_Type', 'Distribución por Forma', dist.byFormaLegal, BASE_COL.forma);
+  const sectorMeta = buildSummarySheet(workbook, 'Por_Sector', 'Distribución por sector GICS', dist.bySector, BASE_COL.sector);
+  const jurisMeta = buildSummarySheet(workbook, 'Por_Jurisdiccion', 'Custodio local vs offshore', dist.byJurisdiccion, BASE_COL.jurisdiccion);
+  const paisMeta = buildSummarySheet(workbook, 'Por_Pais', 'Distribución por País de Emisor', dist.byPaisEmisor, BASE_COL.pais);
+  const monedaMeta = buildSummarySheet(workbook, 'Por_Moneda', 'Moneda económica (hard-dollar en USD)', dist.byMoneda, BASE_COL.economica);
+  const brokerMeta = buildSummarySheet(workbook, 'Por_Broker', 'Distribución por Broker / Custodio', dist.byBroker, BASE_COL.broker);
 
   const qc = payload.qualityControl.inconsistencies;
   const alerts = payload.qualityControl.alerts;
   const duplicates = payload.qualityControl.crossBrokerDuplicates;
 
-  buildControlCalidad(workbook, qc, alerts, duplicates, portfolioMeta);
-  buildDiccionario(workbook, tc);
+  buildControlCalidad(workbook, qc, alerts, duplicates, portfolioMeta, payload.close.lines.length, totalUSD, [
+    classMeta,
+    typeMeta,
+    sectorMeta,
+    jurisMeta,
+    paisMeta,
+    monedaMeta,
+    brokerMeta,
+  ]);
+  buildDiccionario(workbook, tc, ccl, payload.close.fechaCierre);
   buildPorClienteSheet(workbook, payload.porCliente, totalUSD);
 
   buildFlujoBonosSheet(workbook, positions, payload.bondFlow, payload.bondCalendar, bondFlowViewMode);
@@ -174,7 +205,9 @@ function buildPortfolioConsolidado(
     exchangeRate: number | null;
   },
   _totalBookUsd: number,
-  tc: number | null
+  mep: number | null,
+  ccl: number | null,
+  fechaCierre: string
 ): PortfolioSheetMeta {
   const ws = workbook.addWorksheet('Portfolio_Consolidado', { properties: { tabColor: tabArgb(COLORS.violet) } });
   const colArs = 5;
@@ -187,21 +220,34 @@ function buildPortfolioConsolidado(
   titleCell.value = 'PORTFOLIO CONSOLIDADO POR ACTIVO';
   Object.assign(titleCell, TITLE_STYLE);
 
-  ws.mergeCells('A2:G2');
-  ws.getCell('A2').value = `Fecha: ${summary.consolidationDate}  |  ${summary.totalBrokers} Brokers  |  ${summary.totalTitulars} Titulares`;
-  Object.assign(ws.getCell('A2'), SUBTITLE_STYLE);
+  const inputFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: COLORS.yellowInput } };
+  ws.getCell('A2').value = 'Fecha de cierre';
+  const fechaCell = ws.getCell('B2');
+  const fecha = ymdToLocalDate(fechaCierre);
+  fechaCell.value = fecha ?? fechaCierre;
+  fechaCell.fill = inputFill;
+  fechaCell.numFmt = 'DD/MM/YYYY';
+  fechaCell.font = { bold: true, size: 12 };
+  ws.getCell('C2').value = 'MEP';
+  const mepCell = ws.getCell('D2');
+  mepCell.fill = inputFill;
+  mepCell.font = { bold: true, size: 12 };
+  mepCell.numFmt = '#,##0.00';
+  if (mep != null && mep > 0) mepCell.value = mep;
+  ws.getCell('E2').value = 'CCL';
+  const cclCell = ws.getCell('F2');
+  cclCell.fill = inputFill;
+  cclCell.font = { bold: true, size: 12 };
+  cclCell.numFmt = '#,##0.00';
+  if (ccl != null && ccl > 0) cclCell.value = ccl;
+  ws.getCell('G2').value = 'Fuente';
+  const fuenteCell = ws.getCell('H2');
+  fuenteCell.value = 'MEP y CCL de la fecha de cierre';
+  fuenteCell.fill = inputFill;
 
-  ws.getCell('H2').value = 'Tipo de Cambio USD/ARS:';
-  const tcCell = ws.getCell('I2');
-  tcCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.yellowInput } };
-  tcCell.font = { bold: true, size: 12 };
-  tcCell.numFmt = '#,##0.00';
-  if (summary.exchangeRate != null && summary.exchangeRate > 0) {
-    tcCell.value = summary.exchangeRate;
-  }
   ws.mergeCells('A3:H3');
   ws.getCell('A3').value =
-    'Sin cantidad ni precio: el mismo ticker puede ser CEDEAR local y acción o ADR afuera. La valuación suma el USD de cada custodio. El TC de I2 recalcula los ARS.';
+    `USD = precio del extracto × cantidad (Base_Consolidada). Offshore no usa tipo de cambio; el CCL solo pasa a pesos. Local: un MEP. El dólar cable 7000 es USD directo. Editá fecha, MEP y CCL en la fila 2. Extractos: ${summary.consolidationDate} | ${summary.totalBrokers} brokers | ${summary.totalTitulars} titulares.`;
   ws.getCell('A3').font = { italic: true, size: 9, color: { argb: 'FF888888' } };
 
   const headers = [
@@ -229,12 +275,13 @@ function buildPortfolioConsolidado(
       c.assetType,
       c.sector,
       null,
-      c.totalUSD,
+      null,
       null,
       c.brokersLabel,
     ]);
     const r = row.number ?? dataStartRow + idx;
-    setFormula(row.getCell(colArs), arsFromUsdExpr(`${usdLetter}${r}`), tc != null ? c.totalARS : undefined);
+    setFormula(row.getCell(colArs), sumifBase(BASE_COL.clave, `A${r}`, BASE_COL.ars), c.totalARS);
+    setFormula(row.getCell(colUsd), sumifBase(BASE_COL.clave, `A${r}`, BASE_COL.usd), c.totalUSD);
 
     if (idx % 2 === 1) {
       row.eachCell((cell) => {
@@ -258,11 +305,11 @@ function buildPortfolioConsolidado(
     setFormula(
       totalRow.getCell(colArs),
       `SUM(E${dataStartRow}:E${dataEndRow})`,
-      tc != null ? summary.totalARS : undefined
+      summary.totalARS
     );
     setFormula(totalRow.getCell(colUsd), `SUM(F${dataStartRow}:F${dataEndRow})`, summary.totalUSD);
   } else {
-    totalRow.getCell(colArs).value = tc != null ? 0 : '—';
+    totalRow.getCell(colArs).value = 0;
     totalRow.getCell(colUsd).value = 0;
   }
   setFormula(totalRow.getCell(colPct), consolidated.length > 0 ? `SUM(G${dataStartRow}:G${dataEndRow})` : '0', 1);
@@ -302,14 +349,8 @@ function buildPortfolioConsolidado(
   };
 }
 
-function nativeQtyPrice(cantidad: number, precio: number | null): number | null {
-  if (precio == null || !Number.isFinite(precio) || precio === 0) return null;
-  if (!Number.isFinite(cantidad) || cantidad === 0) return null;
-  return cantidad * precio;
-}
-
-function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[], tc: number | null) {
-  const ws = workbook.addWorksheet('Base_Consolidada', { properties: { tabColor: tabArgb(COLORS.violet) } });
+function buildBaseConsolidada(workbook: ExcelJS.Workbook, lines: CloseLine[]) {
+  const ws = workbook.addWorksheet(BASE_SHEET, { properties: { tabColor: tabArgb(COLORS.violet) } });
 
   const headers = [
     'N°',
@@ -317,22 +358,28 @@ function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[],
     'Titular',
     'Cuenta',
     'Fecha Reporte',
+    'Clave',
     'Ticker',
     'ISIN',
     'CUSIP',
     'Nombre / Descripción',
     'Clase',
-    'Forma Legal',
+    'Forma',
     'País Emisor',
     'Moneda',
     'Subtipo',
+    'Moneda económica',
+    'Sector',
+    'Jurisdicción',
     'Cantidad',
-    'Precio Unitario',
-    'ARS aprox. (USD×TC) o valor local',
-    'Valor USD',
+    'Precio extracto',
+    'Precio mercado',
+    'Fuente precio mercado',
+    'Fecha precio mercado',
+    'Origen valor',
+    'ARS',
+    'USD',
     'Accrued USD',
-    'Peso % (broker)',
-    'FX Source',
     'Warnings',
     'Archivo / fila',
   ];
@@ -342,67 +389,54 @@ function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[],
     Object.assign(cell, HEADER_STYLE);
   });
 
-  let n = 0;
-  for (const p of positions) {
-    n += 1;
-    const rowNum = n + 1;
-    const localArs =
-      Number.isFinite(p.valor_mercado_local) ? p.valor_mercado_local : null;
-    const localUsd =
-      p.valor_mercado_usd != null && Number.isFinite(p.valor_mercado_usd) ? p.valor_mercado_usd : null;
-    const qtyPrice = nativeQtyPrice(p.cantidad, p.precio_mercado);
-    const isArs = p.moneda === 'ARS';
-    const arsPreview = isArs
-      ? (qtyPrice ?? localArs ?? '')
-      : tc != null && (qtyPrice ?? localUsd) != null
-        ? (qtyPrice ?? localUsd)! * tc
-        : '';
-    const usdPreview = !isArs
-      ? (qtyPrice ?? localUsd ?? '')
-      : tc != null && (qtyPrice ?? localArs) != null
-        ? (qtyPrice ?? localArs)! / tc
-        : '';
+  lines.forEach((line, idx) => {
+    const p = line.position;
+    const rowNum = idx + 2;
+    const fecha = ymdToLocalDate((p.fecha_reporte || '').slice(0, 10));
+    const mercadoFecha = line.mercadoFecha ? ymdToLocalDate(line.mercadoFecha) : null;
     const row = ws.addRow([
-      n,
+      idx + 1,
       p.broker,
       p.titular,
       p.cuenta,
-      p.fecha_reporte,
+      fecha ?? (p.fecha_reporte || ''),
+      line.clave,
       p.ticker ?? '',
       p.isin ?? '',
       p.cusip ?? '',
       p.descripcion,
-      p.clase_activo,
-      p.forma_legal ?? '',
-      p.pais_emisor ?? '',
+      line.clase,
+      line.forma,
+      line.pais,
       p.moneda,
       p.moneda_subtipo ?? '',
+      line.economica,
+      line.sector,
+      line.jurisdiccion,
       p.cantidad,
-      p.precio_mercado ?? '',
+      p.precio_mercado ?? 0,
+      line.mercadoPrecio ?? '',
+      line.mercadoFuente,
+      mercadoFecha ?? '',
+      line.origen,
       null,
       null,
       p.accrued_interest_usd ?? '',
-      p.pct_portfolio != null ? p.pct_portfolio : '',
-      p.fx_source,
       p.warnings.join('; '),
       `${p.source_file} #${p.source_row}`,
     ]);
-    const arsFallback = localArs != null ? String(localArs) : '""';
-    const usdFallback = localUsd != null ? String(localUsd) : '""';
-    setFormula(
-      row.getCell(17),
-      baseConsolidadaArsFormula(rowNum, arsFallback, usdFallback),
-      arsPreview === '' ? undefined : arsPreview
-    );
-    setFormula(
-      row.getCell(18),
-      baseConsolidadaUsdFormula(rowNum, arsFallback, usdFallback),
-      usdPreview === '' ? undefined : usdPreview
-    );
-  }
+    if (fecha) row.getCell(BASE_COL.fecha).numFmt = 'DD/MM/YYYY';
+    if (mercadoFecha) row.getCell(23).numFmt = 'DD/MM/YYYY';
+    setFormula(row.getCell(BASE_COL.ars), baseArsFormula(rowNum, line.mode, line.bookArs), line.ars);
+    setFormula(row.getCell(BASE_COL.usd), baseUsdFormula(rowNum, line.mode, line.bookUsd), line.usd);
+    row.getCell(BASE_COL.ars).numFmt = '#,##0.00';
+    row.getCell(BASE_COL.usd).numFmt = '#,##0.00';
+    row.getCell(BASE_COL.cantidad).numFmt = '#,##0.00';
+    row.getCell(BASE_COL.precio).numFmt = '#,##0.00';
+  });
 
   ws.columns.forEach((col, idx) => {
-    col.width = Math.min(Math.max(headers[idx]?.length ?? 10, 12), 45);
+    col.width = Math.min(Math.max(headers[idx]?.length ?? 10, 12), 42);
   });
   ws.views = [{ state: 'frozen', xSplit: 4, ySplit: 1 }];
 }
@@ -429,7 +463,8 @@ function buildResumenEjecutivo(
     alertCount: number;
     top10Concentration: number;
   },
-  tc: number | null,
+  mep: number | null,
+  ccl: number | null,
   portfolioMeta: PortfolioSheetMeta
 ) {
   const ws = workbook.addWorksheet('Resumen_Ejecutivo', { properties: { tabColor: tabArgb(COLORS.gold) } });
@@ -439,10 +474,14 @@ function buildResumenEjecutivo(
   Object.assign(ws.getCell('A1'), TITLE_STYLE);
 
   const rateTxt =
-    tc != null
-      ? tc.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
-      : '— (sin TC)';
-  ws.getCell('A2').value = `Fecha de consolidación: ${summary.consolidationDate} | TC USD/ARS: ${rateTxt}`;
+    mep != null
+      ? mep.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+      : '— (sin MEP)';
+  const cclTxt =
+    ccl != null
+      ? ccl.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+      : '—';
+  ws.getCell('A2').value = `Fecha de consolidación: ${summary.consolidationDate} | MEP: ${rateTxt} | CCL: ${cclTxt}`;
   Object.assign(ws.getCell('A2'), SUBTITLE_STYLE);
 
   const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, portfolioMeta.colUsd, PORTFOLIO_SHEET);
@@ -451,7 +490,8 @@ function buildResumenEjecutivo(
   const kpis: [string, string | number][] = [
     ['Total Portfolio (ARS)', summary.totalARS],
     ['Total Portfolio (USD)', summary.totalUSD],
-    ['Tipo de Cambio USD/ARS', tc ?? '—'],
+    ['MEP (local)', mep ?? '—'],
+    ['CCL (offshore a pesos)', ccl ?? '—'],
     ['Cantidad de Posiciones', summary.totalPositions],
     ['Cantidad de Brokers', summary.totalBrokers],
     ['Cantidad de Cuentas', summary.totalAccounts],
@@ -464,7 +504,7 @@ function buildResumenEjecutivo(
     ['Posiciones Cash', summary.positionsCash],
     ['Clase «other» (aprox.)', summary.unclassifiedPositions],
     ['Con warnings (revisar)', summary.pendingReviewCount],
-    ['Alertas concentración (reglas 5% / 20%)', summary.alertCount],
+    ['Alertas concentración (instrumento 5% / emisor 20%)', summary.alertCount],
     ['Concentración Top 10 (instrumento)', summary.top10Concentration],
   ];
 
@@ -479,13 +519,16 @@ function buildResumenEjecutivo(
     const r = row.number ?? ws.rowCount;
     const s = String(label);
     if (s.startsWith('Total Portfolio (ARS)')) {
-      setFormula(row.getCell(2), portfolioTotalArsRef, tc != null ? summary.totalARS : undefined);
+      setFormula(row.getCell(2), portfolioTotalArsRef, summary.totalARS);
     }
     if (s.startsWith('Total Portfolio (USD)')) {
       setFormula(row.getCell(2), portfolioTotalUsdRef, summary.totalUSD);
     }
-    if (s === 'Tipo de Cambio USD/ARS') {
-      setFormula(row.getCell(2), TC_REF, tc ?? undefined);
+    if (s === 'MEP (local)') {
+      setFormula(row.getCell(2), MEP_CELL, mep ?? undefined);
+    }
+    if (s === 'CCL (offshore a pesos)') {
+      setFormula(row.getCell(2), CCL_CELL, ccl ?? undefined);
     }
   });
 
@@ -500,7 +543,7 @@ function buildResumenEjecutivo(
     if (s.startsWith('Total Portfolio (ARS)') || s.startsWith('Total Portfolio (USD)')) {
       ws.getCell(r, 2).numFmt = '#,##0.00';
     }
-    if (s === 'Tipo de Cambio USD/ARS') {
+    if (s === 'MEP (local)' || s === 'CCL (offshore a pesos)') {
       ws.getCell(r, 2).numFmt = '#,##0.00';
     }
     if (s === 'Concentración Top 10 (instrumento)') {
@@ -515,8 +558,8 @@ function buildSummarySheet(
   name: string,
   title: string,
   data: SummaryLine[],
-  tc: number | null
-) {
+  matchCol: number
+): { name: string; usdCell: string; arsCell: string } {
   const ws = workbook.addWorksheet(name, { properties: { tabColor: tabArgb(COLORS.lavender) } });
 
   ws.mergeCells('A1:D1');
@@ -533,9 +576,10 @@ function buildSummarySheet(
   const totalUSD = data.reduce((s, d) => s + d.totalUSD, 0);
   const dataStartRow = 4;
   data.forEach((d, idx) => {
-    const row = ws.addRow([d.category, null, d.totalUSD, null]);
+    const row = ws.addRow([d.category, null, null, null]);
     const r = row.number ?? dataStartRow + idx;
-    setFormula(row.getCell(2), arsFromUsdExpr(`C${r}`), tc != null ? d.totalARS : undefined);
+    setFormula(row.getCell(2), sumifBase(matchCol, `A${r}`, BASE_COL.ars), d.totalARS);
+    setFormula(row.getCell(3), sumifBase(matchCol, `A${r}`, BASE_COL.usd), d.totalUSD);
   });
   const dataEndRow = data.length > 0 ? dataStartRow + data.length - 1 : dataStartRow;
   const totalRowNum = data.length > 0 ? dataEndRow + 1 : dataStartRow + 1;
@@ -544,7 +588,7 @@ function buildSummarySheet(
     cell.font = { bold: true, name: 'Calibri' };
   });
   if (data.length > 0) {
-    setFormula(totalRow.getCell(2), `SUM(B${dataStartRow}:B${dataEndRow})`, tc != null ? totalARS : undefined);
+    setFormula(totalRow.getCell(2), `SUM(B${dataStartRow}:B${dataEndRow})`, totalARS);
     setFormula(totalRow.getCell(3), `SUM(C${dataStartRow}:C${dataEndRow})`, totalUSD);
     setFormula(totalRow.getCell(4), `SUM(D${dataStartRow}:D${dataEndRow})`, 1);
     for (let r = dataStartRow; r <= dataEndRow; r++) {
@@ -555,7 +599,7 @@ function buildSummarySheet(
       );
     }
   } else {
-    totalRow.getCell(2).value = tc != null ? 0 : '—';
+    totalRow.getCell(2).value = 0;
     totalRow.getCell(3).value = 0;
     totalRow.getCell(4).value = 0;
   }
@@ -570,6 +614,12 @@ function buildSummarySheet(
     ws.getCell(`C${i}`).numFmt = '#,##0.00';
     ws.getCell(`D${i}`).numFmt = '0.0000%';
   }
+
+  return {
+    name,
+    usdCell: `'${name}'!C${totalRowNum}`,
+    arsCell: `'${name}'!B${totalRowNum}`,
+  };
 }
 
 function buildControlCalidad(
@@ -577,7 +627,10 @@ function buildControlCalidad(
   qualityControl: QcRow[],
   alerts: AlertRow[],
   duplicates: DupRow[],
-  portfolioMeta: PortfolioSheetMeta
+  portfolioMeta: PortfolioSheetMeta,
+  baseRows: number,
+  totalUSD: number,
+  summaries: { name: string; usdCell: string }[]
 ) {
   const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, portfolioMeta.colUsd, PORTFOLIO_SHEET);
   const ws = workbook.addWorksheet('Control_Calidad', { properties: { tabColor: tabArgb(COLORS.terracotta) } });
@@ -585,6 +638,37 @@ function buildControlCalidad(
   ws.mergeCells('A1:F1');
   ws.getCell('A1').value = 'CONTROL DE CALIDAD Y ALERTAS';
   Object.assign(ws.getCell('A1'), TITLE_STYLE);
+
+  ws.addRow([]);
+  const reconTitle = ws.addRow(['RECONCILIACIÓN (debe cerrar al centavo)']);
+  reconTitle.getCell(1).font = { bold: true, size: 12, color: { argb: COLORS.violet } };
+  const reconHeader = ws.addRow(['Control', 'USD', 'Diferencia vs base', 'Estado']);
+  reconHeader.eachCell((c) => {
+    Object.assign(c, HEADER_STYLE);
+  });
+  const baseEnd = Math.max(baseRows + 1, 2);
+  const usdLetter = colLetter(BASE_COL.usd);
+  const baseSum = `SUM('${BASE_SHEET}'!${usdLetter}2:${usdLetter}${baseEnd})`;
+  const baseRow = ws.addRow(['Base_Consolidada', null, 0, 'OK']);
+  setFormula(baseRow.getCell(2), baseSum, totalUSD);
+  const baseRef = `B${baseRow.number}`;
+  const addRecon = (label: string, usdFormula: string) => {
+    const row = ws.addRow([label, null, null, null]);
+    const n = row.number ?? ws.rowCount;
+    setFormula(row.getCell(2), usdFormula, totalUSD);
+    setFormula(row.getCell(3), `B${n}-${baseRef}`, 0);
+    setFormula(row.getCell(4), `IF(ABS(C${n})<0.01,"OK","DESCUADRE")`, 'OK');
+    row.getCell(2).numFmt = '#,##0.00';
+    row.getCell(3).numFmt = '#,##0.00';
+  };
+  addRecon('Portfolio_Consolidado', portfolioTotalUsdRef);
+  for (const sheet of summaries) addRecon(sheet.name, sheet.usdCell);
+  baseRow.getCell(2).numFmt = '#,##0.00';
+  const fechaRow = ws.addRow(['Posiciones con fecha distinta al cierre', null, '', '']);
+  setFormula(
+    fechaRow.getCell(2),
+    `SUMPRODUCT(('${BASE_SHEET}'!E2:E${baseEnd}<>"")*('${BASE_SHEET}'!E2:E${baseEnd}<>${FECHA_CIERRE_CELL}))`
+  );
 
   ws.addRow([]);
   const duHeader = ws.addRow(['DUPLICADOS CROSS-BROKER DETECTADOS']);
@@ -657,7 +741,7 @@ function buildControlCalidad(
   ws.getColumn(6).width = 50;
 }
 
-function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
+function buildDiccionario(workbook: ExcelJS.Workbook, mep: number | null, ccl: number | null, fechaCierre: string) {
   const ws = workbook.addWorksheet('Diccionario', { properties: { tabColor: tabArgb(COLORS.gold) } });
 
   ws.mergeCells('A1:C1');
@@ -671,15 +755,15 @@ function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
   });
 
   const tcLine =
-    tc != null
-      ? `Columnas en ARS usan: valor USD global × ${tc} (ingresá TC en la export o flujo IEB/GMA).`
-      : 'Sin TC: las columnas en ARS del informe se omiten.';
+    mep != null
+      ? `MEP local ${mep}. CCL ${ccl ?? mep}. Fecha de cierre ${fechaCierre}. Las tres celdas de la fila 2 del portfolio son editables.`
+      : 'Sin MEP: el USD local en pesos queda pendiente hasta cargar el MEP en D2.';
 
   const entries: [string, string, string][] = [
     [
       'Hoja Flujo_Bonos',
-      'Proyección de intereses y amortizaciones a partir de calendario de pagos (API bonos) × nominal de cartera',
-      'Misma fuente: si hay ley general y AFIP, la export toma un solo brazo (selector en Carga / opción al exportar). Requiere BOND_PAYMENTS_URL en server',
+      'Proyección de intereses y amortizaciones posteriores a la fecha de cierre',
+      'Los cupones del día de cierre o anteriores no entran. Si cambiás la fecha en B2, volvé a exportar para recortar el flujo. Fechas en formato fecha.',
     ],
     [
       'Broker',
@@ -694,26 +778,45 @@ function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
       'Categoría operativa: equity (incluye CEDEAR), bond, fund, on, letra, cash, etc.',
       'Infiere el parser; «other» va al flujo de glosario',
     ],
-    ['Forma legal', 'directa, cedear, ADR, ON local, bono local', 'Determina subtipo fisco / reporting'],
     [
-      'Valor mercado USD',
-      'AUM de la línea en dólares',
-      'IEB/GMA: con FX manual. Offshore: ya en USD',
+      'Forma',
+      'directa, ADR, ETF, CEDEAR, ON, soberano, cash',
+      'Obligatoria también en offshore. No queda "sin clasificar".',
     ],
     [
-      'Base_Consolidada Q / R',
-      'Cada fila guarda cantidad y precio del custodio. Si el precio es 0 (cash), Q/R usan el valor de mercado. Q = ARS, R = USD',
-      'Moneda ARS: Q=Cantidad×Precio y R=Q÷TC. Moneda USD: R=Cantidad×Precio y Q=R×TC. TC en Portfolio_Consolidado!I2',
+      'Moneda económica',
+      'Exposición USD o ARS',
+      'Bonos y ONs hard-dollar (BPOA8, AO27, GD35, TLCTO, YM34O, PQCSO, PLC2O, YFCJO) son USD aunque coticen en pesos.',
+    ],
+    [
+      'Base_Consolidada USD',
+      'Precio del extracto × cantidad. Si el precio o la cantidad vienen en cero, se usa el saldo y la columna Origen dice "saldo".',
+      'Offshore: USD nativo; ARS = USD × CCL (F2). Local en pesos: ARS = cantidad × precio y USD = ARS / MEP (D2). Dólar cable 7000 y dólar MEP de cash: la cantidad ya es USD, sin pasar por el precio.',
+    ],
+    [
+      'Precio mercado',
+      'Otro precio que vino en el archivo, si difiere del extracto',
+      'No entra en la valuación. Trae fuente y fecha.',
     ],
     [
       'Columnas ARS en el informe',
-      'Aprox. USD × TC cuando informás un tipo de cambio',
+      'Suman el ARS de la base, no un tipo de cambio por bono',
       tcLine,
     ],
     [
       'Portfolio_Consolidado',
-      'Una fila por ticker. Sin cantidad ni precio: un CEDEAR y el papel afuera no comparten unidad',
-      'Valuación USD = suma del USD de cada custodio. Valuación ARS = ese USD × TC (I2)',
+      'Una fila por clave. El cash se separa por custodio y tipo (MM USD, USD CASH, ARS, USD MEP, USD CABLE).',
+      'Valuación USD y ARS son SUMIF de Base_Consolidada. Control_Calidad compara cada hoja contra esa base.',
+    ],
+    [
+      'Fecha de GMA',
+      'Sale de la columna FechaLocal del extracto',
+      'Si una fila de pesos figura en 2024, esa fecha está en el archivo del broker. El control avisa cuando no coincide con el cierre.',
+    ],
+    [
+      'Por_Sector / Por_Jurisdiccion',
+      'Sector GICS del instrumento. Local u offshore va en Por_Jurisdiccion.',
+      'El cash es Efectivo. La renta fija es Renta fija.',
     ],
     [
       'Fórmulas en el Excel',
@@ -825,7 +928,7 @@ function buildFlujoBonosSheet(
       const row = ws.addRow([
         ev.asset,
         ev.issuer ?? '—',
-        ev.date,
+        excelDateFromUtc(ev.date),
         ev.currency,
         nominal,
         ev.couponPer100 ?? 0,
@@ -841,7 +944,7 @@ function buildFlujoBonosSheet(
       setFormula(row.getCell(10), `E${r}*F${r}/100`, intereses);
       setFormula(row.getCell(11), `E${r}*G${r}/100`, amortizacion);
       setFormula(row.getCell(12), `J${r}+K${r}`, tot);
-      row.getCell(3).numFmt = 'yyyy-mm-dd';
+      row.getCell(3).numFmt = 'DD/MM/YYYY';
       const residualVal = ev.residualPctOfPar;
       for (const col of [5, 6, 7, 8, 10, 11, 12] as const) {
         row.getCell(col).numFmt = '#,##0.00';
@@ -887,7 +990,7 @@ function buildFlujoBonosSheet(
 
 function buildPorClienteSheet(workbook: ExcelJS.Workbook, sums: ClienteSummary[], total: number) {
   const ws = workbook.addWorksheet('Por_Cliente', { properties: { tabColor: tabArgb(COLORS.cream) } });
-  ws.mergeCells('A1:K1');
+  ws.mergeCells('A1:L1');
   ws.getCell('A1').value = 'AUM POR TITULAR / CLIENTE';
   Object.assign(ws.getCell('A1'), TITLE_STYLE);
   const hRow = ws.addRow([
@@ -902,6 +1005,7 @@ function buildPorClienteSheet(workbook: ExcelJS.Workbook, sums: ClienteSummary[]
     'N posiciones',
     'N brokers',
     'Brokers',
+    'Brokers / AUM',
   ]);
   hRow.eachCell((c) => {
     Object.assign(c, HEADER_STYLE);
@@ -909,21 +1013,42 @@ function buildPorClienteSheet(workbook: ExcelJS.Workbook, sums: ClienteSummary[]
   const sorted = [...sums].sort((a, b) => b.aum_usd - a.aum_usd);
   const dataStartRow = 3;
   sorted.forEach((c, idx) => {
-    const pct = total > 0 ? c.aum_usd / total : 0;
     const row = ws.addRow([
       c.titular,
       c.tipo_titular,
-      c.aum_usd,
-      c.aum_by_broker['MS'] ?? 0,
-      c.aum_by_broker['NETX360'] ?? 0,
-      c.aum_by_broker['IEB'] ?? 0,
-      c.aum_by_broker['GMA'] ?? 0,
+      null,
+      null,
+      null,
+      null,
+      null,
       null,
       c.positions_count,
       c.brokers.length,
       [...c.brokers].sort().join(', '),
+      null,
     ]);
+    const r = row.number ?? dataStartRow + idx;
+    const titularRef = `A${r}`;
+    setFormula(row.getCell(3), sumifBase(BASE_COL.titular, titularRef, BASE_COL.usd), c.aum_usd);
+    const brokerCol: [number, string, number][] = [
+      [4, 'MS', c.aum_by_broker['MS'] ?? 0],
+      [5, 'NETX360', c.aum_by_broker['NETX360'] ?? 0],
+      [6, 'IEB', c.aum_by_broker['IEB'] ?? 0],
+      [7, 'GMA', c.aum_by_broker['GMA'] ?? 0],
+    ];
+    for (const [col, broker, usd] of brokerCol) {
+      setFormula(
+        row.getCell(col),
+        sumifsBase(BASE_COL.usd, [
+          { col: BASE_COL.titular, ref: titularRef },
+          { col: BASE_COL.broker, ref: `"${broker}"` },
+        ]),
+        usd
+      );
+    }
+    setFormula(row.getCell(12), `IF(C${r}=0,0,(D${r}+E${r}+F${r}+G${r})/C${r})`, 1);
     row.getCell(8).numFmt = '0.00%';
+    row.getCell(12).numFmt = '0.00%';
     for (const col of [3, 4, 5, 6, 7]) {
       row.getCell(col).numFmt = '#,##0.00';
     }
@@ -938,13 +1063,16 @@ function buildPorClienteSheet(workbook: ExcelJS.Workbook, sums: ClienteSummary[]
         total > 0 ? (sorted[r - dataStartRow]!.aum_usd / total) : 0
       );
     }
-    const totalRow = ws.addRow(['TOTAL', '', null, null, null, null, null, null, '', '', '']);
+    const totalRow = ws.addRow(['TOTAL', '', null, null, null, null, null, null, '', '', '', null]);
+    const tn = totalRow.number ?? totalRowNum;
     setFormula(totalRow.getCell(3), `SUM(C${dataStartRow}:C${dataEndRow})`, total);
     setFormula(totalRow.getCell(4), `SUM(D${dataStartRow}:D${dataEndRow})`);
     setFormula(totalRow.getCell(5), `SUM(E${dataStartRow}:E${dataEndRow})`);
     setFormula(totalRow.getCell(6), `SUM(F${dataStartRow}:F${dataEndRow})`);
     setFormula(totalRow.getCell(7), `SUM(G${dataStartRow}:G${dataEndRow})`);
     setFormula(totalRow.getCell(8), `SUM(H${dataStartRow}:H${dataEndRow})`, 1);
+    setFormula(totalRow.getCell(12), `IF(C${tn}=0,0,(D${tn}+E${tn}+F${tn}+G${tn})/C${tn})`, 1);
+    totalRow.getCell(12).numFmt = '0.00%';
     totalRow.eachCell((cell) => {
       cell.font = { bold: true, name: 'Calibri' };
     });
@@ -953,5 +1081,6 @@ function buildPorClienteSheet(workbook: ExcelJS.Workbook, sums: ClienteSummary[]
   ws.getColumn(2).width = 10;
   for (let c = 3; c <= 8; c++) ws.getColumn(c).width = 16;
   ws.getColumn(11).width = 32;
+  ws.getColumn(12).width = 16;
   ws.views = [{ state: 'frozen', ySplit: 2 }];
 }

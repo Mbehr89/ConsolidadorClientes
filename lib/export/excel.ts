@@ -11,7 +11,7 @@ export { exportPortfolioJson } from './portfolio-export-payload';
 
 const { utils, writeFile } = XLSX;
 
-export interface ExportOptions extends Partial<Pick<ExportPortfolioOptions, 'filename' | 'fxUsdArs' | 'bondFlowViewMode'>> {
+export interface ExportOptions extends Partial<Pick<ExportPortfolioOptions, 'filename' | 'fxUsdArs' | 'ccl' | 'fechaCierre' | 'bondFlowViewMode'>> {
   /** Si es false, no se agrega la hoja Inconsistencias. Default: true cuando hay hallazgos. */
   includeInconsistencies?: boolean;
   /**
@@ -317,6 +317,8 @@ export async function exportToExcel(positions: Position[], options?: ExportOptio
     await exportPortfolioWorkbook(positions, {
       filename: options.filename,
       fxUsdArs: options.fxUsdArs,
+      ccl: options.ccl,
+      fechaCierre: options.fechaCierre,
       bondFlowViewMode: options.bondFlowViewMode,
     });
     return;

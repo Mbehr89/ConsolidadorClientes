@@ -67,16 +67,18 @@ describe('portfolio excel export formulas', () => {
 
     const portfolio = wb.getWorksheet('Portfolio_Consolidado');
     expect(portfolio).toBeTruthy();
-    expect(portfolio!.getCell('I2').value).toBe(1200);
+    expect(portfolio!.getCell('D2').value).toBe(1200);
+    expect(portfolio!.getCell('F2').value).toBe(1200);
     const headers = [5, 6, 7, 8].map((col) => String(portfolio!.getCell(5, col).value));
     expect(headers).toEqual(['Valuación (ARS)', 'Valuación (USD)', '% Tenencia', 'Brokers']);
     expect(String(portfolio!.getRow(5).values)).not.toMatch(/Cantidad|Precio/);
 
     const ars6 = formulaOf(portfolio!.getCell('E6'));
-    expect(ars6).toContain('F6');
-    expect(ars6).toContain('Portfolio_Consolidado');
-    expect(ars6).toContain('I$2');
-    expect(portfolio!.getCell('F6').value).toBe(600);
+    const usd6 = formulaOf(portfolio!.getCell('F6'));
+    expect(ars6).toContain('SUMIF');
+    expect(usd6).toContain('SUMIF');
+    expect(usd6).toContain('Base_Consolidada');
+    expect((portfolio!.getCell('F6').value as { result: number }).result).toBe(600);
 
     const weight6 = formulaOf(portfolio!.getCell('G6'));
     expect(weight6).toMatch(/F6\/\$F\$/);
@@ -85,25 +87,25 @@ describe('portfolio excel export formulas', () => {
     expect(totalUsd).toMatch(/^SUM\(F6:F7\)$/);
 
     const byClass = wb.getWorksheet('Por_Asset_Class');
-    expect(formulaOf(byClass!.getCell('B4'))).toContain('C4');
+    expect(formulaOf(byClass!.getCell('B4'))).toContain('SUMIF');
+    expect(formulaOf(byClass!.getCell('C4'))).toContain('Base_Consolidada');
     expect(formulaOf(byClass!.getCell('D4'))).toMatch(/C4\/\$C\$/);
 
     const base = wb.getWorksheet('Base_Consolidada');
-    const qArs = formulaOf(base!.getCell('Q2'));
-    const rArs = formulaOf(base!.getCell('R2'));
-    expect(qArs).toContain('M2="ARS"');
-    expect(qArs).toContain('O2*P2');
-    expect(rArs).toContain('M2="USD"');
-    expect(rArs).toMatch(/O2\*P2.*\/.*I\$2/);
+    const qArs = formulaOf(base!.getCell('Y2'));
+    const rArs = formulaOf(base!.getCell('Z2'));
+    expect(qArs).toContain('S2*T2');
+    expect(rArs).toContain('Y2');
+    expect(rArs).toContain('$D$2');
 
-    const qUsd = formulaOf(base!.getCell('Q3'));
-    const rUsd = formulaOf(base!.getCell('R3'));
-    expect(base!.getCell('M3').value).toBe('USD');
-    expect(base!.getCell('O3').value).toBe(50);
-    expect(base!.getCell('P3').value).toBe(12);
-    expect(rUsd).toContain('O3*P3');
-    expect(rUsd).toContain('P3<>0');
-    expect(qUsd).toMatch(/O3\*P3.*\*.*I\$2/);
+    const qUsd = formulaOf(base!.getCell('Y3'));
+    const rUsd = formulaOf(base!.getCell('Z3'));
+    expect(base!.getCell('N3').value).toBe('USD');
+    expect(base!.getCell('S3').value).toBe(50);
+    expect(base!.getCell('T3').value).toBe(12);
+    expect(rUsd).toContain('S3*T3');
+    expect(rUsd).toContain('T3<>0');
+    expect(qUsd).toContain('$F$2');
 
     const cashBook = await buildPortfolioWorkbookBuffer(
       [
@@ -126,9 +128,10 @@ describe('portfolio excel export formulas', () => {
     const cashWb = new ExcelJS.Workbook();
     await cashWb.xlsx.load(cashBook);
     const cashBase = cashWb.getWorksheet('Base_Consolidada')!;
-    const cashUsd = cashBase.getCell('R2').value as { formula: string; result: number };
+    const cashUsd = cashBase.getCell('Z2').value as { formula: string; result: number };
     expect(cashUsd.formula).toContain('15000');
     expect(cashUsd.result).toBe(15000);
+    expect(cashBase.getCell('X2').value).toBe('saldo');
 
     const sameTicker = await buildPortfolioWorkbookBuffer(
       [
@@ -163,14 +166,16 @@ describe('portfolio excel export formulas', () => {
     const sheet = mixed.getWorksheet('Portfolio_Consolidado')!;
     expect(sheet.getCell('A6').value).toBe('AAPL');
     expect(sheet.getCell('A7').value).toBe('TOTAL PORTFOLIO');
-    expect(sheet.getCell('F6').value).toBe(290);
+    const mixedUsd = (sheet.getCell('F6').value as { result: number }).result;
+    expect(mixedUsd).toBeCloseTo(20 * 8000 / 1500 + 190, 6);
     expect(sheet.getCell('H6').value).toContain('IEB');
     expect(sheet.getCell('H6').value).toContain('MS');
     const baseMixed = mixed.getWorksheet('Base_Consolidada')!;
-    expect(baseMixed.getCell('O2').value).toBe(20);
-    expect(baseMixed.getCell('P2').value).toBe(8000);
-    expect(baseMixed.getCell('O3').value).toBe(1);
-    expect(baseMixed.getCell('P3').value).toBe(190);
+    expect(baseMixed.getCell('S2').value).toBe(20);
+    expect(baseMixed.getCell('T2').value).toBe(8000);
+    expect(baseMixed.getCell('S3').value).toBe(1);
+    expect(baseMixed.getCell('T3').value).toBe(190);
+    expect(baseMixed.getCell('L2').value).toBe('CEDEAR');
 
     const flujo = wb.getWorksheet('Flujo_Bonos');
     if (flujo && formulaOf(flujo.getCell('J10'))) {

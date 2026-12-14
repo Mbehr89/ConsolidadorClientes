@@ -247,7 +247,9 @@ function parseRow(
   // ─── Resolve titular ───
   const rawName = joinNetx360Name(firstName, lastName);
   const mappedName = opts.mapping_cuentas?.[accountNumber] ?? rawName;
-  const { normalizado, tipo_titular } = normalizeTitular(mappedName);
+  const normalized = normalizeTitular(mappedName);
+  const normalizado = normalized.normalizado;
+  const tipo_titular = lastName ? normalized.tipo_titular : 'juridica';
 
   // Build aliases lookup from opts
   const aliasMap: Record<string, string> = {};
@@ -342,7 +344,16 @@ function parseRow(
     warnings: posWarnings,
   };
 
-  return applyConfirmedGlossaryToPosition(position, metaGlossary);
+  const applied = applyConfirmedGlossaryToPosition(position, metaGlossary);
+  if ((applied.ticker ?? '').toUpperCase() === 'MOGMF') {
+    return {
+      ...applied,
+      clase_activo: 'equity',
+      forma_legal: 'directa',
+      pais_emisor: 'CA',
+    };
+  }
+  return applied;
 }
 
 

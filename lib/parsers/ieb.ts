@@ -864,7 +864,7 @@ function parseIebDisponibles(
     const fechaReporte =
       opts.fecha_reporte_override ||
       parseDisponiblesFecha(fechaRaw) ||
-      new Date().toISOString().slice(0, 10);
+      '';
     if (!fechaMetadata) fechaMetadata = fechaReporte;
 
     const saldoTotal = parseNumeric(row[colIdx.saldoTotal]) ?? 0;
@@ -876,6 +876,7 @@ function parseIebDisponibles(
 
     const { monedaSubtipo, moneda, warning: monedaWarning } = mapDisponiblesMoneda(monedaRaw);
     const posWarnings: string[] = [IEB_DISPONIBLES_WARNING];
+    if (!fechaReporte) posWarnings.push('IEB sin fecha de extracto');
     if (monedaWarning) posWarnings.push(monedaWarning);
     if (saldoTotal < 0) posWarnings.push(WARNING_CODES.CASH_NEGATIVO);
     if (moneda === 'ARS' && (!opts.fx_manual || opts.fx_manual <= 0)) {
@@ -986,9 +987,7 @@ function parseIebResumenByComitente(
 
     const fechaRaw =
       colIdx.fechaConsulta != null ? String(row[colIdx.fechaConsulta] ?? '').trim() : '';
-    const fechaReporte =
-      opts.fecha_reporte_override ??
-      (fechaRaw || new Date().toISOString().slice(0, 10));
+    const fechaReporte = opts.fecha_reporte_override ?? (fechaRaw || '');
     if (!fechaMetadata) fechaMetadata = fechaReporte;
 
     const { normalizado, tipo_titular } = normalizeTitular(nombre);
@@ -1030,7 +1029,7 @@ function parseIebResumenByComitente(
       pct_portfolio: null,
       source_file: filename,
       source_row: i,
-      warnings: [],
+      warnings: fechaReporte ? [] : ['IEB sin fecha de extracto'],
     });
   }
 
