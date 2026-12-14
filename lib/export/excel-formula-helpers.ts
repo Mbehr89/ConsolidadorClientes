@@ -9,6 +9,10 @@ export type PortfolioSheetMeta = {
   dataStartRow: number;
   dataEndRow: number;
   totalRow: number;
+  /** Columna de valuación ARS en Portfolio_Consolidado (1-based). */
+  colArs: number;
+  /** Columna de valuación USD en Portfolio_Consolidado (1-based). */
+  colUsd: number;
 };
 
 export function xlFormula(formula: string, result?: number | string): ExcelJS.CellFormulaValue {
@@ -78,11 +82,6 @@ export function baseConsolidadaUsdFormula(row: number, arsFallback: string, usdF
 export function pctOfTotalExpr(valueCol: string, row: number, totalRow: number, totalCol: string): string {
   const total = `$${totalCol}$${totalRow}`;
   return `IF(${total}=0,0,${valueCol}${row}/${total})`;
-}
-
-export function portfolioPrecioArsFormula(row: number, isCash: boolean): string {
-  if (isCash) return TC_REF;
-  return `IF(${tcOkExpr()},G${row}*${TC_REF},"—")`;
 }
 
 export function registerTcNamedRange(workbook: ExcelJS.Workbook): void {

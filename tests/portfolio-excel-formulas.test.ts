@@ -68,20 +68,21 @@ describe('portfolio excel export formulas', () => {
     const portfolio = wb.getWorksheet('Portfolio_Consolidado');
     expect(portfolio).toBeTruthy();
     expect(portfolio!.getCell('I2').value).toBe(1200);
+    const headers = [5, 6, 7, 8].map((col) => String(portfolio!.getCell(5, col).value));
+    expect(headers).toEqual(['Valuación (ARS)', 'Valuación (USD)', '% Tenencia', 'Brokers']);
+    expect(String(portfolio!.getRow(5).values)).not.toMatch(/Cantidad|Precio/);
 
-    const f6 = formulaOf(portfolio!.getCell('F6'));
-    expect(f6).toContain('G6');
-    expect(f6).toContain('Portfolio_Consolidado');
-    expect(f6).toContain('I$2');
+    const ars6 = formulaOf(portfolio!.getCell('E6'));
+    expect(ars6).toContain('F6');
+    expect(ars6).toContain('Portfolio_Consolidado');
+    expect(ars6).toContain('I$2');
+    expect(portfolio!.getCell('F6').value).toBe(600);
 
-    const i6 = formulaOf(portfolio!.getCell('I6'));
-    expect(i6).toBe('E6*G6');
+    const weight6 = formulaOf(portfolio!.getCell('G6'));
+    expect(weight6).toMatch(/F6\/\$F\$/);
 
-    const j6 = formulaOf(portfolio!.getCell('J6'));
-    expect(j6).toMatch(/I6\/\$I\$/);
-
-    const totalI = formulaOf(portfolio!.getCell('I8'));
-    expect(totalI).toMatch(/^SUM\(I6:I7\)$/);
+    const totalUsd = formulaOf(portfolio!.getCell('F8'));
+    expect(totalUsd).toMatch(/^SUM\(F6:F7\)$/);
 
     const byClass = wb.getWorksheet('Por_Asset_Class');
     expect(formulaOf(byClass!.getCell('B4'))).toContain('C4');
@@ -98,8 +99,52 @@ describe('portfolio excel export formulas', () => {
     const qUsd = formulaOf(base!.getCell('Q3'));
     const rUsd = formulaOf(base!.getCell('R3'));
     expect(base!.getCell('M3').value).toBe('USD');
+    expect(base!.getCell('O3').value).toBe(50);
+    expect(base!.getCell('P3').value).toBe(12);
     expect(rUsd).toContain('O3*P3');
     expect(qUsd).toMatch(/O3\*P3.*\*.*I\$2/);
+
+    const sameTicker = await buildPortfolioWorkbookBuffer(
+      [
+        samplePosition({
+          broker: 'IEB',
+          ticker: 'AAPL',
+          descripcion: 'Apple CEDEAR',
+          forma_legal: 'cedear',
+          moneda: 'ARS',
+          cantidad: 20,
+          precio_mercado: 8000,
+          valor_mercado_local: 160000,
+          valor_mercado_usd: 100,
+        }),
+        samplePosition({
+          broker: 'MS',
+          ticker: 'AAPL',
+          descripcion: 'Apple Inc',
+          forma_legal: 'directa',
+          moneda: 'USD',
+          cantidad: 1,
+          precio_mercado: 190,
+          valor_mercado_local: 190,
+          valor_mercado_usd: 190,
+          fx_source: 'trivial',
+        }),
+      ],
+      1500
+    );
+    const mixed = new ExcelJS.Workbook();
+    await mixed.xlsx.load(sameTicker);
+    const sheet = mixed.getWorksheet('Portfolio_Consolidado')!;
+    expect(sheet.getCell('A6').value).toBe('AAPL');
+    expect(sheet.getCell('A7').value).toBe('TOTAL PORTFOLIO');
+    expect(sheet.getCell('F6').value).toBe(290);
+    expect(sheet.getCell('H6').value).toContain('IEB');
+    expect(sheet.getCell('H6').value).toContain('MS');
+    const baseMixed = mixed.getWorksheet('Base_Consolidada')!;
+    expect(baseMixed.getCell('O2').value).toBe(20);
+    expect(baseMixed.getCell('P2').value).toBe(8000);
+    expect(baseMixed.getCell('O3').value).toBe(1);
+    expect(baseMixed.getCell('P3').value).toBe(190);
 
     const flujo = wb.getWorksheet('Flujo_Bonos');
     if (flujo && formulaOf(flujo.getCell('J10'))) {

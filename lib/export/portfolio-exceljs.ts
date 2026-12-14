@@ -24,11 +24,9 @@ import {
   cellRef,
   cellRefRel,
   pctOfTotalExpr,
-  portfolioPrecioArsFormula,
   PORTFOLIO_SHEET,
   registerTcNamedRange,
   setFormula,
-  tcOkExpr,
   type PortfolioSheetMeta,
   TC_REF,
 } from './excel-formula-helpers';
@@ -179,8 +177,12 @@ function buildPortfolioConsolidado(
   tc: number | null
 ): PortfolioSheetMeta {
   const ws = workbook.addWorksheet('Portfolio_Consolidado', { properties: { tabColor: tabArgb(COLORS.violet) } });
+  const colArs = 5;
+  const colUsd = 6;
+  const colPct = 7;
+  const usdLetter = 'F';
 
-  ws.mergeCells('A1:K1');
+  ws.mergeCells('A1:H1');
   const titleCell = ws.getCell('A1');
   titleCell.value = 'PORTFOLIO CONSOLIDADO POR ACTIVO';
   Object.assign(titleCell, TITLE_STYLE);
@@ -197,18 +199,16 @@ function buildPortfolioConsolidado(
   if (summary.exchangeRate != null && summary.exchangeRate > 0) {
     tcCell.value = summary.exchangeRate;
   }
-  ws.getCell('H3').value =
-    '(Celda editable: al cambiar TC se recalculan columnas ARS y pesos vía fórmulas)';
-  ws.getCell('H3').font = { italic: true, size: 9, color: { argb: 'FF888888' } };
+  ws.mergeCells('A3:H3');
+  ws.getCell('A3').value =
+    'Sin cantidad ni precio: el mismo ticker puede ser CEDEAR local y acción o ADR afuera. La valuación suma el USD de cada custodio. El TC de I2 recalcula los ARS.';
+  ws.getCell('A3').font = { italic: true, size: 9, color: { argb: 'FF888888' } };
 
   const headers = [
     'Ticker',
     'Instrumento',
     'Tipo',
     'País emisor',
-    'Cantidad',
-    'Precio (ARS)',
-    'Precio (USD)',
     'Valuación (ARS)',
     'Valuación (USD)',
     '% Tenencia',
@@ -223,27 +223,18 @@ function buildPortfolioConsolidado(
 
   const dataStartRow = 6;
   consolidated.forEach((c, idx) => {
-    const isCash = c.assetType === 'cash';
     const row = ws.addRow([
       c.ticker,
       c.instrumentName,
       c.assetType,
       c.sector,
-      c.totalQuantity,
       null,
-      isCash ? 1 : c.priceUSD,
-      null,
-      null,
+      c.totalUSD,
       null,
       c.brokersLabel,
     ]);
     const r = row.number ?? dataStartRow + idx;
-    setFormula(row.getCell(6), portfolioPrecioArsFormula(r, isCash), tc != null ? c.priceARS : undefined);
-    if (isCash) {
-      row.getCell(7).value = 1;
-    }
-    setFormula(row.getCell(9), `E${r}*G${r}`, c.totalUSD);
-    setFormula(row.getCell(8), arsFromUsdExpr(`I${r}`), tc != null ? c.totalARS : undefined);
+    setFormula(row.getCell(colArs), arsFromUsdExpr(`${usdLetter}${r}`), tc != null ? c.totalARS : undefined);
 
     if (idx % 2 === 1) {
       row.eachCell((cell) => {
@@ -259,61 +250,56 @@ function buildPortfolioConsolidado(
 
   const dataEndRow = dataStartRow + Math.max(consolidated.length, 1) - 1;
   const totalRowNum = consolidated.length > 0 ? dataEndRow + 1 : dataStartRow + 1;
-  const totalRow = ws.addRow(['TOTAL PORTFOLIO', '', '', '', '', '', '', null, null, null, '']);
+  const totalRow = ws.addRow(['TOTAL PORTFOLIO', '', '', '', null, null, null, '']);
   totalRow.eachCell((cell) => {
     cell.font = { bold: true, size: 12, color: { argb: COLORS.violetDark } };
   });
   if (consolidated.length > 0) {
     setFormula(
-      totalRow.getCell(8),
-      `SUM(H${dataStartRow}:H${dataEndRow})`,
+      totalRow.getCell(colArs),
+      `SUM(E${dataStartRow}:E${dataEndRow})`,
       tc != null ? summary.totalARS : undefined
     );
-    setFormula(totalRow.getCell(9), `SUM(I${dataStartRow}:I${dataEndRow})`, summary.totalUSD);
+    setFormula(totalRow.getCell(colUsd), `SUM(F${dataStartRow}:F${dataEndRow})`, summary.totalUSD);
   } else {
-    totalRow.getCell(8).value = tc != null ? 0 : '—';
-    totalRow.getCell(9).value = 0;
+    totalRow.getCell(colArs).value = tc != null ? 0 : '—';
+    totalRow.getCell(colUsd).value = 0;
   }
-  setFormula(totalRow.getCell(10), consolidated.length > 0 ? `SUM(J${dataStartRow}:J${dataEndRow})` : '0', 1);
+  setFormula(totalRow.getCell(colPct), consolidated.length > 0 ? `SUM(G${dataStartRow}:G${dataEndRow})` : '0', 1);
 
   for (let r = dataStartRow; r <= dataEndRow; r++) {
     setFormula(
-      ws.getCell(r, 10),
-      pctOfTotalExpr('I', r, totalRowNum, 'I'),
+      ws.getCell(r, colPct),
+      pctOfTotalExpr(usdLetter, r, totalRowNum, usdLetter),
       consolidated[r - dataStartRow]?.weight
     );
   }
 
   ws.columns = [
-    { width: 14 },
+    { width: 16 },
     { width: 40 },
     { width: 16 },
-    { width: 12 },
     { width: 14 },
-    { width: 16 },
-    { width: 16 },
     { width: 20 },
     { width: 18 },
     { width: 12 },
-    { width: 35 },
+    { width: 28 },
+    { width: 14 },
   ];
 
   for (let i = dataStartRow; i <= totalRowNum; i++) {
-    const isCashRow = ws.getCell(`C${i}`).value === 'cash';
-    const pr = (v: string) => {
-      const c = ws.getCell(`${v}${i}`);
-      if (v === 'F' || v === 'H' || v === 'I') c.numFmt = '#,##0.00';
-      if (v === 'G') c.numFmt = isCashRow ? '#,##0.00' : '#,##0.000000';
-      if (v === 'J') c.numFmt = '0.0000%';
-    };
-    pr('F');
-    pr('G');
-    pr('H');
-    pr('I');
-    pr('J');
+    ws.getCell(i, colArs).numFmt = '#,##0.00';
+    ws.getCell(i, colUsd).numFmt = '#,##0.00';
+    ws.getCell(i, colPct).numFmt = '0.0000%';
   }
 
-  return { dataStartRow, dataEndRow: consolidated.length > 0 ? dataEndRow : dataStartRow, totalRow: totalRowNum };
+  return {
+    dataStartRow,
+    dataEndRow: consolidated.length > 0 ? dataEndRow : dataStartRow,
+    totalRow: totalRowNum,
+    colArs,
+    colUsd,
+  };
 }
 
 function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[], tc: number | null) {
@@ -456,8 +442,8 @@ function buildResumenEjecutivo(
   ws.getCell('A2').value = `Fecha de consolidación: ${summary.consolidationDate} | TC USD/ARS: ${rateTxt}`;
   Object.assign(ws.getCell('A2'), SUBTITLE_STYLE);
 
-  const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, 9, PORTFOLIO_SHEET);
-  const portfolioTotalArsRef = cellRefRel(portfolioMeta.totalRow, 8, PORTFOLIO_SHEET);
+  const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, portfolioMeta.colUsd, PORTFOLIO_SHEET);
+  const portfolioTotalArsRef = cellRefRel(portfolioMeta.totalRow, portfolioMeta.colArs, PORTFOLIO_SHEET);
 
   const kpis: [string, string | number][] = [
     ['Total Portfolio (ARS)', summary.totalARS],
@@ -590,7 +576,7 @@ function buildControlCalidad(
   duplicates: DupRow[],
   portfolioMeta: PortfolioSheetMeta
 ) {
-  const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, 9, PORTFOLIO_SHEET);
+  const portfolioTotalUsdRef = cellRef(portfolioMeta.totalRow, portfolioMeta.colUsd, PORTFOLIO_SHEET);
   const ws = workbook.addWorksheet('Control_Calidad', { properties: { tabColor: tabArgb(COLORS.terracotta) } });
 
   ws.mergeCells('A1:F1');
@@ -713,8 +699,8 @@ function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
     ],
     [
       'Base_Consolidada Q / R',
-      'Q = valuación ARS; R = valuación USD. Según columna Moneda (M): nativo = Cantidad×Precio en su moneda',
-      'ARS → Q=O×P y R=Q÷TC. USD → R=O×P y Q=R×TC. TC en Portfolio_Consolidado!I2',
+      'Cada fila guarda cantidad y precio del custodio (CEDEAR local o acción/ADR afuera). Q = ARS, R = USD',
+      'Moneda ARS: Q=Cantidad×Precio y R=Q÷TC. Moneda USD: R=Cantidad×Precio y Q=R×TC. TC en Portfolio_Consolidado!I2',
     ],
     [
       'Columnas ARS en el informe',
@@ -722,19 +708,14 @@ function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
       tcLine,
     ],
     [
-      'Portfolio_Consolidado (cash)',
-      'Filas clase «cash»: Cantidad = monto USD; Precio USD = 1; Precio ARS = TC (celda I2)',
-      'Valuación USD = Cantidad × 1; Valuación ARS = Valuación USD × TC',
-    ],
-    [
-      'Portfolio_Consolidado (resto)',
-      'Acciones, bonos, etc.: Cantidad = suma de nominales; Precio USD = cotización; Precio ARS = Precio USD × TC',
-      'Valuación USD = Cantidad × Precio USD',
+      'Portfolio_Consolidado',
+      'Una fila por ticker. Sin cantidad ni precio: un CEDEAR y el papel afuera no comparten unidad',
+      'Valuación USD = suma del USD de cada custodio. Valuación ARS = ese USD × TC (I2)',
     ],
     [
       'Fórmulas en el Excel',
-      'Valuaciones, pesos %, flujos de bonos y totales usan fórmulas enlazadas',
-      `TC maestro: ${PORTFOLIO_SHEET}!I2 (nombre TC_USD_ARS). Editá cantidad/precio/TC y el libro recalcula`,
+      'Valuaciones ARS, pesos %, flujos de bonos y totales usan fórmulas enlazadas',
+      `TC maestro: ${PORTFOLIO_SHEET}!I2 (nombre TC_USD_ARS). Al cambiar el TC se recalculan los ARS`,
     ],
     [
       'Duplicado cross-broker',
