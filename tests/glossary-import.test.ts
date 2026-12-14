@@ -78,6 +78,42 @@ describe('import del glosario', () => {
     ]);
   });
 
+  it('guarda el ticker sintético de un bono con espacios y porcentaje', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Glosario');
+    sheet.addRow([...GLOSARIO_HEADERS]);
+    sheet.addRow([
+      'AMAZON 27 3.3%',
+      'confirmado',
+      'Amazon.com 2027 3.3%',
+      '',
+      'bond',
+      'US',
+      'no',
+      '',
+    ]);
+    sheet.addRow(['NU26/10/30C15.000000000', 'confirmado', 'Opción NU call', '', 'option', 'US', 'no', '']);
+    sheet.addRow(['T+0 PESOS', 'confirmado', 'Plazo pesos', '', 'cash', 'AR', 'no', 'ars']);
+    sheet.addRow(['TANAHPEA', 'confirmado', 'TANAHPEA', '', 'fund', 'AR', 'no', '']);
+    const parsed = parseGlossaryWorkbook(await reload(workbook));
+    expect(parsed.fatal).toBeNull();
+    expect(parsed.glosario.map((row) => row.ticker)).toEqual([
+      'AMAZON 27 3.3%',
+      'NU26/10/30C15.000000000',
+      'T+0 PESOS',
+    ]);
+    expect(parsed.issues.map((issue) => issue.mensaje).join(' ')).toMatch(/TANAHPEA/);
+    const applied = applyGlossaryImport({
+      metadata: {},
+      pendientes: {},
+      importedRatios: [],
+      parsed,
+      now: '2026-12-14T00:00:00.000Z',
+    });
+    expect(applied.metadata['AMAZON 27 3.3%']).toMatchObject({ clase: 'bond', confirmado: true });
+    expect(applied.metadata['T+0 PESOS']).toMatchObject({ clase: 'cash', moneda_subtipo: 'ars' });
+  });
+
   it('rechaza una clase inválida y no confirma un pendiente', () => {
     const metadata: TickersMetadataStore = {};
     const pendientes: TickersPendientesStore = { ZZZ: pendiente('ZZZ') };

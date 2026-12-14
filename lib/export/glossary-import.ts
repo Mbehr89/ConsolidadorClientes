@@ -15,7 +15,14 @@ import {
 
 const CLASE_SET = new Set<string>(GLOSSARY_CLASES);
 const SUBTIPO_SET = new Set<string>(GLOSSARY_MONEDA_SUBTIPOS);
-const TICKER_RE = /^[A-Z0-9][A-Z0-9.]{0,20}$/;
+/** Símbolos de Conversiones: letras, números y punto (BRK.B). Sin espacios. */
+const CONVERSION_TICKER_RE = /^[A-Z0-9][A-Z0-9.]{0,20}$/;
+/**
+ * Clave del glosario, igual que la guarda el parseo: mayúsculas y espacios adentro.
+ * Cubre el ticker sintético de bonos MS (`AMAZON 27 3.3%`), opciones (`SPY26/09/18P755.000000000`)
+ * y rótulos (`T+0 PESOS`, `LECAP T+0B`).
+ */
+const GLOSSARY_TICKER_RE = /^[A-Z0-9][A-Z0-9 .%+/()\-]{0,119}$/;
 
 export interface ParsedGlossaryRow {
   fila: number;
@@ -116,9 +123,15 @@ function readCell(row: ExcelJS.Row, index: Map<string, number>, name: string): s
   return cellText(row.getCell(col).value);
 }
 
-function parseTicker(raw: string): string | null {
+function parseGlossaryTicker(raw: string): string | null {
+  const ticker = raw.trim().toUpperCase();
+  if (!ticker || !GLOSSARY_TICKER_RE.test(ticker)) return null;
+  return ticker;
+}
+
+function parseConversionTicker(raw: string): string | null {
   const ticker = raw.trim().toUpperCase().replace(/\s+/g, '');
-  if (!ticker || !TICKER_RE.test(ticker)) return null;
+  if (!ticker || !CONVERSION_TICKER_RE.test(ticker)) return null;
   return ticker;
 }
 
@@ -186,7 +199,7 @@ function parseGlosario(sheet: ExcelJS.Worksheet, issues: GlossaryImportIssue[]):
     const subtipo = normHeader(readCell(row, index, 'moneda_subtipo'));
     if (!tickerRaw && !listaRaw && !nombre && !clase && !paisRaw && !esEtfRaw && !subtipo) return;
 
-    const ticker = parseTicker(tickerRaw);
+    const ticker = parseGlossaryTicker(tickerRaw);
     if (!ticker) {
       issues.push({ hoja: GLOSARIO_SHEET, fila: rowNumber, mensaje: `Ticker inválido: "${tickerRaw}".` });
       return;
@@ -318,8 +331,8 @@ function parseConversiones(sheet: ExcelJS.Worksheet, issues: GlossaryImportIssue
       });
       return;
     }
-    const tickerLocal = parseTicker(localRaw);
-    const tickerExterior = parseTicker(exteriorRaw);
+    const tickerLocal = parseConversionTicker(localRaw);
+    const tickerExterior = parseConversionTicker(exteriorRaw);
     if (!tickerLocal || !tickerExterior) {
       issues.push({
         hoja: CONVERSIONES_SHEET,

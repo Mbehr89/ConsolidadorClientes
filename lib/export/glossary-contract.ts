@@ -73,7 +73,7 @@ ticker | lista | nombre | descripcion | clase | pais | es_etf | moneda_subtipo |
 
 Obligatorios: ticker, lista, nombre, clase, pais, es_etf.
 
-- No agregues ni borres filas. No cambies ticker.
+- No agregues ni borres filas. No cambies ticker: algunos ya traen espacios, %, +, / o paréntesis (bonos, opciones y cash). La app los guarda así, tal cual el archivo del broker.
 - lista solo puede ser: confirmado | pendiente
 - Si completás un pendiente y el dato es confiable, cambiá lista a confirmado. Si dudás, dejá pendiente. Con lista=pendiente la app no guarda el nombre.
 - clase solo puede ser: equity | bond | cash | fund | option | etf | on | letra | other
