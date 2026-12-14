@@ -138,3 +138,22 @@ export type DriveImportedEntry = z.infer<typeof DriveImportedEntrySchema>;
 
 export const DriveImportedStoreSchema = z.record(z.string(), DriveImportedEntrySchema);
 export type DriveImportedStore = z.infer<typeof DriveImportedStoreSchema>;
+
+// ─── Ratios ADR / CEDEAR importados ─────────────────────
+
+export const ImportedConversionSchema = z.object({
+  tipo: z.enum(['cedear', 'adr']),
+  ticker_local: z.string().min(1),
+  ticker_exterior: z.string().min(1),
+  nombre: z.string(),
+  pais: z.string().length(2).nullable(),
+  unidades_locales: z.number().positive(),
+  unidades_exterior: z.number().positive(),
+  notas: z.string(),
+  fuente: z.literal('importado'),
+  fecha: z.string(),
+});
+export type ImportedConversionRecord = z.infer<typeof ImportedConversionSchema>;
+
+export const ConversionRatioStoreSchema = z.array(ImportedConversionSchema);
+export type ConversionRatioStore = z.infer<typeof ConversionRatioStoreSchema>;

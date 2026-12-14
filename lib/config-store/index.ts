@@ -25,6 +25,7 @@ export const STORE_KEYS = {
   TIPO_CUENTA_MS: 'config:tipo-cuenta-ms',
   FX_DEFAULTS: 'config:fx-defaults',
   DRIVE_IMPORTED: 'config:drive-imported',
+  CONVERSION_RATIOS: 'config:conversion-ratios',
   AUTH_USERS: 'auth:users',
 } as const;
 

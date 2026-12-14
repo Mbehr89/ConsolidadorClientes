@@ -15,6 +15,7 @@ import {
   TipoCuentaMsStoreSchema,
   FxDefaultsStoreSchema,
   DriveImportedStoreSchema,
+  ConversionRatioStoreSchema,
   type AliasStore,
   type GruposStore,
   type TickersMetadataStore,
@@ -25,6 +26,7 @@ import {
   type TipoCuentaMsStore,
   type FxDefaultsStore,
   type DriveImportedStore,
+  type ConversionRatioStore,
 } from './types';
 
 // ─── Aliases ────────────────────────────────────────────
@@ -137,4 +139,14 @@ export async function getDriveImported(): Promise<DriveImportedStore> {
 
 export async function setDriveImported(value: DriveImportedStore): Promise<void> {
   return setStore(STORE_KEYS.DRIVE_IMPORTED, DriveImportedStoreSchema, value);
+}
+
+// ─── Ratios ADR / CEDEAR importados ─────────────────────
+
+export async function getConversionRatios(): Promise<ConversionRatioStore> {
+  return getStore(STORE_KEYS.CONVERSION_RATIOS, ConversionRatioStoreSchema, []);
+}
+
+export async function setConversionRatios(value: ConversionRatioStore): Promise<void> {
+  return setStore(STORE_KEYS.CONVERSION_RATIOS, ConversionRatioStoreSchema, value);
 }

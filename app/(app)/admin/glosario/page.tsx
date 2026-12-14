@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ExcelJS from 'exceljs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -13,12 +14,19 @@ import type {
 } from '@/lib/config-store/types';
 import { AdminOnly } from '@/components/admin-only';
 import { GLOSSARY_CASH_SEGMENT_OPTIONS } from '@/lib/cash-buckets';
+import { GLOSSARY_AI_INSTRUCTIONS } from '@/lib/export/glossary-contract';
+import { applyGlossaryImport, parseGlossaryWorkbook } from '@/lib/export/glossary-import';
 import { downloadGlossaryWorkbook, type GlossaryExportRow } from '@/lib/export/glossary-workbook';
 import {
   ADR_CATALOG,
   CEDEAR_CATALOG,
   adrCedearLabel,
 } from '@/lib/reference/adr-cedear-catalog';
+import {
+  buildConversionCatalog,
+  formatEquivalencia,
+  type ImportedConversion,
+} from '@/lib/reference/conversion-ratios';
 
 const CLASE_LIST: ClaseActivo[] = [
   'equity',
@@ -82,6 +90,23 @@ function RefBadge({ ticker }: { ticker: string }) {
   );
 }
 
+function hydrateEdits(meta: TickersMetadataStore, pend: TickersPendientesStore) {
+  const nextEdits: Record<string, RowEdit> = {};
+  for (const [k, p] of Object.entries(pend)) {
+    nextEdits[k] = {
+      clase: p.clase_sugerida,
+      pais: p.pais_sugerido ?? '',
+      esEtf: p.clase_sugerida === 'etf',
+      monedaSubtipo: p.moneda_subtipo_sugerido ?? '',
+    };
+  }
+  const nextConfirmed: Record<string, ConfirmedRowEdit> = {};
+  for (const [k, m] of Object.entries(meta)) {
+    if (m.confirmado) nextConfirmed[k] = toConfirmedEdit(m);
+  }
+  return { nextEdits, nextConfirmed };
+}
+
 function toConfirmedEdit(m: TickerMeta): ConfirmedRowEdit {
   return {
     nombre: m.nombre,
@@ -108,35 +133,34 @@ export default function GlosarioPage() {
   const [refSearch, setRefSearch] = useState('');
   const [refKind, setRefKind] = useState<'adr' | 'cedear'>('cedear');
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importReport, setImportReport] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [importedRatios, setImportedRatios] = useState<ImportedConversion[]>([]);
+  const [ratioSearch, setRatioSearch] = useState('');
+  const [ratioKind, setRatioKind] = useState<'all' | 'cedear' | 'adr'>('all');
+  const [ratioFill, setRatioFill] = useState<'all' | 'con' | 'sin'>('all');
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     setError(null);
     setLoading(true);
     try {
-      const [mr, pr] = await Promise.all([
+      const [mr, pr, cr] = await Promise.all([
         fetch('/api/config/tickers-metadata'),
         fetch('/api/config/tickers-pendientes'),
+        fetch('/api/config/conversiones'),
       ]);
-      if (!mr.ok || !pr.ok) throw new Error('No se pudo cargar');
+      if (!mr.ok || !pr.ok || !cr.ok) throw new Error('No se pudo cargar');
       const meta = (await mr.json()) as TickersMetadataStore;
       const pend = (await pr.json()) as TickersPendientesStore;
+      const ratios = (await cr.json()) as ImportedConversion[];
       setMetadata(meta);
       setPendientes(pend);
-      const nextEdits: Record<string, RowEdit> = {};
-      for (const [k, p] of Object.entries(pend)) {
-        nextEdits[k] = {
-          clase: p.clase_sugerida,
-          pais: p.pais_sugerido ?? '',
-          esEtf: p.clase_sugerida === 'etf',
-          monedaSubtipo: p.moneda_subtipo_sugerido ?? '',
-        };
-      }
-      setEdits(nextEdits);
-      const nextConfirmed: Record<string, ConfirmedRowEdit> = {};
-      for (const [k, m] of Object.entries(meta)) {
-        if (m.confirmado) nextConfirmed[k] = toConfirmedEdit(m);
-      }
-      setConfirmedEdits(nextConfirmed);
+      setImportedRatios(ratios);
+      const hydrated = hydrateEdits(meta, pend);
+      setEdits(hydrated.nextEdits);
+      setConfirmedEdits(hydrated.nextConfirmed);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Error');
     } finally {
@@ -386,17 +410,114 @@ export default function GlosarioPage() {
     return rows;
   }, [metadata, pendienteList, confirmedEdits, edits]);
 
+  const conversionCatalog = useMemo(
+    () => buildConversionCatalog(importedRatios),
+    [importedRatios]
+  );
+
+  const filteredConversions = useMemo(() => {
+    const q = ratioSearch.trim().toLowerCase();
+    return conversionCatalog.filter((row) => {
+      if (ratioKind !== 'all' && row.tipo !== ratioKind) return false;
+      const hasRatio = row.unidades_locales != null && row.unidades_exterior != null;
+      if (ratioFill === 'con' && !hasRatio) return false;
+      if (ratioFill === 'sin' && hasRatio) return false;
+      if (!q) return true;
+      return (
+        row.ticker_local.toLowerCase().includes(q) ||
+        row.ticker_exterior.toLowerCase().includes(q) ||
+        row.nombre.toLowerCase().includes(q)
+      );
+    });
+  }, [conversionCatalog, ratioSearch, ratioKind, ratioFill]);
+
   const exportGlossary = useCallback(async () => {
     setExporting(true);
     setError(null);
     try {
-      await downloadGlossaryWorkbook(exportRows);
+      await downloadGlossaryWorkbook(exportRows, conversionCatalog);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo exportar');
     } finally {
       setExporting(false);
     }
-  }, [exportRows]);
+  }, [exportRows, conversionCatalog]);
+
+  const importGlossary = useCallback(
+    async (file: File) => {
+      setImporting(true);
+      setError(null);
+      setImportReport(null);
+      try {
+        const workbook = new ExcelJS.Workbook();
+        const data = await file.arrayBuffer();
+        await workbook.xlsx.load(data as Parameters<typeof workbook.xlsx.load>[0]);
+        const parsed = parseGlossaryWorkbook(workbook);
+        if (parsed.fatal) {
+          setError(parsed.fatal);
+          return;
+        }
+        const applied = applyGlossaryImport({
+          metadata,
+          pendientes,
+          importedRatios,
+          parsed,
+          now: new Date().toISOString(),
+        });
+        const [r1, r2, r3] = await Promise.all([
+          fetch('/api/config/tickers-metadata', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(applied.metadata),
+          }),
+          fetch('/api/config/tickers-pendientes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(applied.pendientes),
+          }),
+          fetch('/api/config/conversiones', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(applied.importedRatios),
+          }),
+        ]);
+        if (!r1.ok || !r2.ok || !r3.ok) throw new Error('No se pudo guardar el import');
+        setMetadata(applied.metadata);
+        setPendientes(applied.pendientes);
+        setImportedRatios(applied.importedRatios);
+        const hydrated = hydrateEdits(applied.metadata, applied.pendientes);
+        setEdits(hydrated.nextEdits);
+        setConfirmedEdits(hydrated.nextConfirmed);
+        window.dispatchEvent(new CustomEvent('glosario-pending-updated'));
+        const lines = [
+          `Confirmados guardados: ${applied.confirmados}.`,
+          `Pendientes actualizados: ${applied.pendientesActualizados}.`,
+          `Conversiones guardadas: ${applied.conversiones}.`,
+          ...applied.avisos.slice(0, 12).map((aviso) => aviso),
+        ];
+        if (applied.avisos.length > 12) {
+          lines.push(`… y ${applied.avisos.length - 12} avisos más.`);
+        }
+        setImportReport(lines.join('\n'));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No se pudo importar');
+      } finally {
+        setImporting(false);
+        if (fileRef.current) fileRef.current.value = '';
+      }
+    },
+    [metadata, pendientes, importedRatios]
+  );
+
+  const copyInstructions = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(GLOSSARY_AI_INSTRUCTIONS);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('No se pudo copiar. Seleccioná el texto de las instrucciones.');
+    }
+  }, []);
 
   const filteredAdrs = useMemo(() => {
     const q = refSearch.trim().toLowerCase();
@@ -426,7 +547,7 @@ export default function GlosarioPage() {
       <div>
         <h2 className="text-2xl font-bold tracking-tight">Glosario de tickers</h2>
         <p className="text-muted-foreground mt-1">
-          Tickers sin metadata confirmada pasan a pendientes tras cada parseo. Exportá confirmados y pendientes para completarlos o auditarlos. El listado de ADRs y CEDEARs es una referencia, no el padrón oficial.
+          Tickers sin metadata confirmada pasan a pendientes tras cada parseo. Exportá el Excel, pedile a la IA que lo complete con las instrucciones de abajo y volvé a importar el mismo archivo.
         </p>
       </div>
 
@@ -442,7 +563,31 @@ export default function GlosarioPage() {
         >
           {exporting ? 'Exportando…' : 'Exportar glosario (Excel)'}
         </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading || importing}
+          onClick={() => fileRef.current?.click()}
+        >
+          {importing ? 'Importando…' : 'Importar Excel de la IA'}
+        </Button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void importGlossary(file);
+          }}
+        />
       </div>
+      {importReport && (
+        <pre className="whitespace-pre-wrap rounded-md border bg-muted/40 px-3 py-2 text-sm">
+          {importReport}
+        </pre>
+      )}
 
       {error && (
         <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -806,6 +951,91 @@ export default function GlosarioPage() {
             </div>
           </CardContent>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <CardTitle className="text-lg">Instrucciones para la IA</CardTitle>
+            <CardDescription>
+              Copiá este texto junto con el Excel. La app importa solo si las hojas y las columnas se llaman así.
+            </CardDescription>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => void copyInstructions()}>
+            {copied ? 'Copiado' : 'Copiar instrucciones'}
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-3 text-xs leading-relaxed">
+            {GLOSSARY_AI_INSTRUCTIONS}
+          </pre>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Conversiones</CardTitle>
+          <CardDescription>
+            Cuántos papeles locales equivalen a papeles de afuera. CEDEAR: certificados BYMA contra la acción o el ETF exterior. ADR: acciones de BYMA contra el certificado de Estados Unidos. Los ratios de referencia son de fines de 2026 y un import los reemplaza.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-3">
+            <input
+              type="text"
+              placeholder="Buscar ticker…"
+              value={ratioSearch}
+              onChange={(e) => setRatioSearch(e.target.value)}
+              className="h-9 w-64 rounded-md border bg-background px-3 text-sm"
+            />
+            <select
+              value={ratioKind}
+              onChange={(e) => setRatioKind(e.target.value as 'all' | 'cedear' | 'adr')}
+              className="h-9 rounded-md border bg-background px-3 text-sm"
+            >
+              <option value="all">CEDEARs y ADRs ({filteredConversions.length})</option>
+              <option value="cedear">Solo CEDEARs</option>
+              <option value="adr">Solo ADRs</option>
+            </select>
+            <select
+              value={ratioFill}
+              onChange={(e) => setRatioFill(e.target.value as 'all' | 'con' | 'sin')}
+              className="h-9 rounded-md border bg-background px-3 text-sm"
+            >
+              <option value="all">Con y sin ratio</option>
+              <option value="con">Con ratio</option>
+              <option value="sin">Sin ratio</option>
+            </select>
+          </div>
+          <div className="overflow-auto max-h-[420px] border rounded-md">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-card border-b">
+                <tr>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Tipo</th>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Equivalencia</th>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Local</th>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Exterior</th>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Notas</th>
+                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Fuente</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredConversions.map((row) => (
+                  <tr key={`${row.tipo}-${row.ticker_local}-${row.ticker_exterior}`} className="border-b border-border/40">
+                    <td className="p-2 uppercase text-xs">{row.tipo}</td>
+                    <td className="p-2">{formatEquivalencia(row)}</td>
+                    <td className="p-2 font-mono">{row.ticker_local}</td>
+                    <td className="p-2 font-mono">{row.ticker_exterior}</td>
+                    <td className="p-2 text-xs text-muted-foreground">{row.notas || '—'}</td>
+                    <td className="p-2 text-xs text-muted-foreground">
+                      {row.fuente === 'sin_dato' ? 'sin ratio' : row.fuente}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
       </Card>
 
       <Card>
