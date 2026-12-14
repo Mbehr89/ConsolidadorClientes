@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { CONVERSION_HEADERS, GLOSARIO_HEADERS } from '@/lib/export/glossary-contract';
-import { applyGlossaryImport, parseGlossaryWorkbook } from '@/lib/export/glossary-import';
+import { applyGlossaryImport, claseForGlossarySegment, parseGlossaryWorkbook } from '@/lib/export/glossary-import';
 import { buildGlossaryWorkbook, type GlossaryExportRow } from '@/lib/export/glossary-workbook';
 import type { TickerPendiente, TickersMetadataStore, TickersPendientesStore } from '@/lib/config-store/types';
 import {
@@ -112,6 +112,11 @@ describe('import del glosario', () => {
     });
     expect(applied.metadata['AMAZON 27 3.3%']).toMatchObject({ clase: 'bond', confirmado: true });
     expect(applied.metadata['T+0 PESOS']).toMatchObject({ clase: 'cash', moneda_subtipo: 'ars' });
+    expect(claseForGlossarySegment('bond', 'mep')).toBe('bond');
+    expect(claseForGlossarySegment('on', 'cable')).toBe('on');
+    expect(claseForGlossarySegment('option', 'ars')).toBe('option');
+    expect(claseForGlossarySegment('other', 'mep')).toBe('cash');
+    expect(claseForGlossarySegment('fund', 'money_market_ars')).toBe('cash');
   });
 
   it('rechaza una clase inválida y no confirma un pendiente', () => {

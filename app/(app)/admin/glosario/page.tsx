@@ -15,7 +15,7 @@ import type {
 import { AdminOnly } from '@/components/admin-only';
 import { GLOSSARY_CASH_SEGMENT_OPTIONS } from '@/lib/cash-buckets';
 import { GLOSSARY_AI_INSTRUCTIONS } from '@/lib/export/glossary-contract';
-import { applyGlossaryImport, parseGlossaryWorkbook } from '@/lib/export/glossary-import';
+import { applyGlossaryImport, claseForGlossarySegment, parseGlossaryWorkbook } from '@/lib/export/glossary-import';
 import { downloadGlossaryWorkbook, type GlossaryExportRow } from '@/lib/export/glossary-workbook';
 import {
   ADR_CATALOG,
@@ -50,10 +50,7 @@ function buildConfirmedMeta(
     opts.pais.trim().length === 2 ? opts.pais.trim().toUpperCase() : null;
   const segment = opts.monedaSubtipo.trim();
   const moneda_subtipo = segment.length > 0 ? segment : null;
-  const clase =
-    moneda_subtipo && (moneda_subtipo.startsWith('money_market') || moneda_subtipo === 'ars' || moneda_subtipo === 'mep')
-      ? 'cash'
-      : opts.clase;
+  const clase = claseForGlossarySegment(opts.clase, segment);
   return {
     pais,
     clase,
@@ -287,11 +284,7 @@ export default function GlosarioPage() {
         const pais = e.pais.trim().length === 2 ? e.pais.trim().toUpperCase() : null;
         const segment = e.monedaSubtipo.trim();
         const moneda_subtipo = segment.length > 0 ? segment : null;
-        const clase =
-          moneda_subtipo &&
-          (moneda_subtipo.startsWith('money_market') || moneda_subtipo === 'ars' || moneda_subtipo === 'mep')
-            ? 'cash'
-            : e.clase;
+        const clase = claseForGlossarySegment(e.clase, segment);
         const nextMeta: TickerMeta = {
           ...m,
           nombre: e.nombre.trim().slice(0, 200) || ticker,
@@ -650,20 +643,20 @@ export default function GlosarioPage() {
             </select>
           </div>
 
-          <div className="overflow-auto max-h-[480px] border rounded-md">
-            <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-card border-b">
+            <div className="overflow-auto max-h-[480px] border rounded-md">
+            <table className="w-full text-sm border-separate border-spacing-0">
+              <thead>
                 <tr>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Ticker</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Descripción</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Brokers</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Clase</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Segmento</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase w-20">País</th>
-                  <th className="text-center p-2 text-xs font-medium text-muted-foreground uppercase">ETF</th>
-                  <th className="text-right p-2 text-xs font-medium text-muted-foreground uppercase">N</th>
-                  <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Estado</th>
-                  <th className="text-right p-2 text-xs font-medium text-muted-foreground uppercase">Acciones</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Ticker</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Descripción</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Brokers</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Clase</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Segmento</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase w-20">País</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-center p-2 text-xs font-medium text-muted-foreground uppercase">ETF</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-right p-2 text-xs font-medium text-muted-foreground uppercase">N</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-left p-2 text-xs font-medium text-muted-foreground uppercase">Estado</th>
+                  <th className="sticky top-0 z-10 bg-card border-b text-right p-2 text-xs font-medium text-muted-foreground uppercase">Acciones</th>
                 </tr>
               </thead>
               <tbody>
@@ -738,12 +731,7 @@ export default function GlosarioPage() {
                                 [p.ticker]: {
                                   ...e,
                                   monedaSubtipo,
-                                  clase:
-                                    monedaSubtipo.startsWith('money_market') ||
-                                    monedaSubtipo === 'ars' ||
-                                    monedaSubtipo === 'mep'
-                                      ? 'cash'
-                                      : e.clase,
+                                  clase: claseForGlossarySegment(e.clase, monedaSubtipo),
                                 },
                               }));
                             }}
@@ -819,18 +807,18 @@ export default function GlosarioPage() {
         {confirmedOpen && (
           <CardContent className="p-0">
             <div className="overflow-auto max-h-[480px] border-t">
-              <table className="w-full text-xs">
-                <thead className="sticky top-0 bg-muted/40 border-b">
+              <table className="w-full text-xs border-separate border-spacing-0">
+                <thead>
                   <tr>
-                    <th className="text-left p-2 font-medium">Ticker</th>
-                    <th className="text-left p-2 font-medium min-w-[180px]">Nombre</th>
-                    <th className="text-left p-2 font-medium">Clase</th>
-                    <th className="text-left p-2 font-medium min-w-[108px]">Segmento</th>
-                    <th className="text-left p-2 font-medium w-20">País</th>
-                    <th className="text-center p-2 font-medium">ETF</th>
-                    <th className="text-left p-2 font-medium">Fuente</th>
-                    <th className="text-left p-2 font-medium">Últ. actualización</th>
-                    <th className="text-right p-2 font-medium">Acción</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium whitespace-nowrap">Ticker</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium min-w-[180px]">Nombre</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium">Clase</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium min-w-[108px]">Segmento</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium w-20">País</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-center p-2 font-medium">ETF</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium">Fuente</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-left p-2 font-medium whitespace-nowrap">Últ. actualización</th>
+                    <th className="sticky top-0 z-10 bg-card border-b text-right p-2 font-medium">Acción</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -839,7 +827,7 @@ export default function GlosarioPage() {
                     const claseInList = CLASE_LIST.includes(e.clase as ClaseActivo);
                     return (
                       <tr key={t} className="border-b border-border/30">
-                        <td className="p-2 font-mono font-semibold align-middle">
+                        <td className="p-2 font-mono font-semibold align-middle whitespace-nowrap">
                           {t}
                           <RefBadge ticker={t} />
                         </td>
@@ -886,12 +874,7 @@ export default function GlosarioPage() {
                                 [t]: {
                                   ...e,
                                   monedaSubtipo,
-                                  clase:
-                                    monedaSubtipo.startsWith('money_market') ||
-                                    monedaSubtipo === 'ars' ||
-                                    monedaSubtipo === 'mep'
-                                      ? 'cash'
-                                      : e.clase,
+                                  clase: claseForGlossarySegment(e.clase, monedaSubtipo),
                                 },
                               }));
                             }}

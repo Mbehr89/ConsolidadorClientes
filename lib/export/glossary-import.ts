@@ -415,11 +415,16 @@ export function parseGlossaryWorkbook(workbook: ExcelJS.Workbook): GlossaryParse
   return { fatal: null, glosario, conversiones, issues };
 }
 
-function cashClase(clase: string, monedaSubtipo: string): string {
+/**
+ * Money market siempre es cash. ars/mep/cable solo fuerzan cash si la clase
+ * no es un instrumento (vacío, other o cash). Un bono en MEP sigue siendo bond.
+ */
+export function claseForGlossarySegment(clase: string, monedaSubtipo: string): string {
+  const sub = monedaSubtipo.trim().toLowerCase();
+  if (sub.startsWith('money_market')) return 'cash';
   if (
-    monedaSubtipo.startsWith('money_market') ||
-    monedaSubtipo === 'ars' ||
-    monedaSubtipo === 'mep'
+    (sub === 'ars' || sub === 'mep' || sub === 'cable' || sub === 'especie_7000' || sub === 'especie_10000') &&
+    (clase === '' || clase === 'other' || clase === 'cash')
   ) {
     return 'cash';
   }
@@ -469,7 +474,7 @@ export function applyGlossaryImport(input: {
     const moneda = row.moneda_subtipo || null;
     const next: TickerMeta = {
       pais: row.pais,
-      clase: cashClase(row.clase, row.moneda_subtipo),
+      clase: claseForGlossarySegment(row.clase, row.moneda_subtipo),
       es_etf: row.es_etf,
       nombre: row.nombre,
       confirmado: true,
