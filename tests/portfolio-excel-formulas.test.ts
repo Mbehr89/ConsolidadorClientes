@@ -102,7 +102,33 @@ describe('portfolio excel export formulas', () => {
     expect(base!.getCell('O3').value).toBe(50);
     expect(base!.getCell('P3').value).toBe(12);
     expect(rUsd).toContain('O3*P3');
+    expect(rUsd).toContain('P3<>0');
     expect(qUsd).toMatch(/O3\*P3.*\*.*I\$2/);
+
+    const cashBook = await buildPortfolioWorkbookBuffer(
+      [
+        samplePosition({
+          broker: 'MS',
+          ticker: 'CASH',
+          descripcion: 'USD Cash',
+          clase_activo: 'cash',
+          forma_legal: null,
+          moneda: 'USD',
+          cantidad: 0,
+          precio_mercado: 0,
+          valor_mercado_local: 15000,
+          valor_mercado_usd: 15000,
+          fx_source: 'trivial',
+        }),
+      ],
+      1200
+    );
+    const cashWb = new ExcelJS.Workbook();
+    await cashWb.xlsx.load(cashBook);
+    const cashBase = cashWb.getWorksheet('Base_Consolidada')!;
+    const cashUsd = cashBase.getCell('R2').value as { formula: string; result: number };
+    expect(cashUsd.formula).toContain('15000');
+    expect(cashUsd.result).toBe(15000);
 
     const sameTicker = await buildPortfolioWorkbookBuffer(
       [

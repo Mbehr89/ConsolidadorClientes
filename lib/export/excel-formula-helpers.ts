@@ -57,26 +57,30 @@ export function usdFromArsExpr(arsRef: string): string {
   return `IF(${tcOkExpr()},${arsRef}/${TC_REF},"—")`;
 }
 
-/** Base_Consolidada Q: nativo ARS (O×P) o conversión desde USD (R×TC). */
+/** Base_Consolidada Q: nativo ARS (O×P si hay precio) o conversión desde USD (R×TC). */
 export function baseConsolidadaArsFormula(row: number, arsFallback: string, usdFallback: string): string {
   const o = `O${row}`;
   const p = `P${row}`;
   const m = `M${row}`;
-  const qtyPrice = `AND(ISNUMBER(${o}),ISNUMBER(${p}))`;
-  const nativeArs = `IF(${qtyPrice},${o}*${p},${arsFallback})`;
-  const nativeUsd = `IF(${qtyPrice},${o}*${p},${usdFallback})`;
+  const nativeArs = nativeBookExpr(o, p, arsFallback);
+  const nativeUsd = nativeBookExpr(o, p, usdFallback);
   return `IF(${m}="ARS",${nativeArs},IF(${tcOkExpr()},${nativeUsd}*${TC_REF},"—"))`;
 }
 
-/** Base_Consolidada R: nativo USD (O×P) o conversión desde ARS (Q÷TC). */
+/** Base_Consolidada R: nativo USD (O×P si hay precio) o conversión desde ARS (Q÷TC). */
 export function baseConsolidadaUsdFormula(row: number, arsFallback: string, usdFallback: string): string {
   const o = `O${row}`;
   const p = `P${row}`;
   const m = `M${row}`;
-  const qtyPrice = `AND(ISNUMBER(${o}),ISNUMBER(${p}))`;
-  const nativeArs = `IF(${qtyPrice},${o}*${p},${arsFallback})`;
-  const nativeUsd = `IF(${qtyPrice},${o}*${p},${usdFallback})`;
+  const nativeArs = nativeBookExpr(o, p, arsFallback);
+  const nativeUsd = nativeBookExpr(o, p, usdFallback);
   return `IF(${m}="USD",${nativeUsd},IF(${tcOkExpr()},${nativeArs}/${TC_REF},"—"))`;
+}
+
+/** Cash suele traer precio 0 y el monto en el valor de mercado. Sin precio usable, usar ese monto. */
+function nativeBookExpr(qty: string, price: string, bookFallback: string): string {
+  const qtyPrice = `AND(ISNUMBER(${qty}),ISNUMBER(${price}),${qty}<>0,${price}<>0)`;
+  return `IF(${qtyPrice},${qty}*${price},${bookFallback})`;
 }
 
 export function pctOfTotalExpr(valueCol: string, row: number, totalRow: number, totalCol: string): string {

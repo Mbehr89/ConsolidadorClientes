@@ -302,6 +302,12 @@ function buildPortfolioConsolidado(
   };
 }
 
+function nativeQtyPrice(cantidad: number, precio: number | null): number | null {
+  if (precio == null || !Number.isFinite(precio) || precio === 0) return null;
+  if (!Number.isFinite(cantidad) || cantidad === 0) return null;
+  return cantidad * precio;
+}
+
 function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[], tc: number | null) {
   const ws = workbook.addWorksheet('Base_Consolidada', { properties: { tabColor: tabArgb(COLORS.violet) } });
 
@@ -344,10 +350,7 @@ function buildBaseConsolidada(workbook: ExcelJS.Workbook, positions: Position[],
       Number.isFinite(p.valor_mercado_local) ? p.valor_mercado_local : null;
     const localUsd =
       p.valor_mercado_usd != null && Number.isFinite(p.valor_mercado_usd) ? p.valor_mercado_usd : null;
-    const qtyPrice =
-      p.precio_mercado != null && Number.isFinite(p.precio_mercado) && Number.isFinite(p.cantidad)
-        ? p.cantidad * p.precio_mercado
-        : null;
+    const qtyPrice = nativeQtyPrice(p.cantidad, p.precio_mercado);
     const isArs = p.moneda === 'ARS';
     const arsPreview = isArs
       ? (qtyPrice ?? localArs ?? '')
@@ -699,7 +702,7 @@ function buildDiccionario(workbook: ExcelJS.Workbook, tc: number | null) {
     ],
     [
       'Base_Consolidada Q / R',
-      'Cada fila guarda cantidad y precio del custodio (CEDEAR local o acción/ADR afuera). Q = ARS, R = USD',
+      'Cada fila guarda cantidad y precio del custodio. Si el precio es 0 (cash), Q/R usan el valor de mercado. Q = ARS, R = USD',
       'Moneda ARS: Q=Cantidad×Precio y R=Q÷TC. Moneda USD: R=Cantidad×Precio y Q=R×TC. TC en Portfolio_Consolidado!I2',
     ],
     [
