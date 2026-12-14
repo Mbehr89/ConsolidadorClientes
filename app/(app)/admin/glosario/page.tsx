@@ -13,6 +13,12 @@ import type {
 } from '@/lib/config-store/types';
 import { AdminOnly } from '@/components/admin-only';
 import { GLOSSARY_CASH_SEGMENT_OPTIONS } from '@/lib/cash-buckets';
+import { downloadGlossaryWorkbook, type GlossaryExportRow } from '@/lib/export/glossary-workbook';
+import {
+  ADR_CATALOG,
+  CEDEAR_CATALOG,
+  adrCedearLabel,
+} from '@/lib/reference/adr-cedear-catalog';
 
 const CLASE_LIST: ClaseActivo[] = [
   'equity',
@@ -56,6 +62,26 @@ function buildConfirmedMeta(
 type RowEdit = { clase: string; pais: string; esEtf: boolean; monedaSubtipo: string };
 type ConfirmedRowEdit = { nombre: string; clase: string; pais: string; esEtf: boolean; monedaSubtipo: string };
 
+function glossaryGaps(ticker: string, nombre: string, clase: string, pais: string, esEtf: boolean): string {
+  const gaps: string[] = [];
+  const name = nombre.trim();
+  if (!name || name.toUpperCase() === ticker.toUpperCase()) gaps.push('nombre');
+  if (!clase.trim() || clase === 'other') gaps.push('clase');
+  if (pais.trim().length !== 2) gaps.push('pais');
+  if ((clase === 'etf') !== esEtf) gaps.push('es_etf');
+  return gaps.join(', ');
+}
+
+function RefBadge({ ticker }: { ticker: string }) {
+  const label = adrCedearLabel(ticker);
+  if (!label) return null;
+  return (
+    <Badge variant="outline" className="ml-2 align-middle text-[10px] font-sans font-normal">
+      {label}
+    </Badge>
+  );
+}
+
 function toConfirmedEdit(m: TickerMeta): ConfirmedRowEdit {
   return {
     nombre: m.nombre,
@@ -79,6 +105,9 @@ export default function GlosarioPage() {
   const [confirmedEdits, setConfirmedEdits] = useState<Record<string, ConfirmedRowEdit>>({});
   const [filterEstado, setFilterEstado] = useState<'all' | 'pendiente' | 'en_revision'>('all');
   const [filterSegment, setFilterSegment] = useState<string>('all');
+  const [refSearch, setRefSearch] = useState('');
+  const [refKind, setRefKind] = useState<'adr' | 'cedear'>('cedear');
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -308,19 +337,111 @@ export default function GlosarioPage() {
     [pendienteList]
   );
 
+  const exportRows = useMemo((): GlossaryExportRow[] => {
+    const rows: GlossaryExportRow[] = [];
+    for (const [ticker, m] of Object.entries(metadata)) {
+      if (!m.confirmado) continue;
+      const e = confirmedEdits[ticker] ?? toConfirmedEdit(m);
+      rows.push({
+        ticker,
+        lista: 'confirmado',
+        nombre: e.nombre,
+        descripcion: '',
+        clase: e.clase,
+        pais: e.pais.trim().toUpperCase(),
+        es_etf: e.esEtf ? 'si' : 'no',
+        moneda_subtipo: e.monedaSubtipo,
+        brokers: '',
+        ocurrencias: '',
+        estado: 'confirmado',
+        fuente: m.fuente,
+        referencia_adr_cedear: adrCedearLabel(ticker),
+        faltantes: glossaryGaps(ticker, e.nombre, e.clase, e.pais, e.esEtf),
+      });
+    }
+    for (const p of pendienteList) {
+      const e = edits[p.ticker] ?? {
+        clase: p.clase_sugerida,
+        pais: p.pais_sugerido ?? '',
+        esEtf: p.clase_sugerida === 'etf',
+        monedaSubtipo: p.moneda_subtipo_sugerido ?? '',
+      };
+      rows.push({
+        ticker: p.ticker,
+        lista: 'pendiente',
+        nombre: '',
+        descripcion: p.descripcion_muestra,
+        clase: e.clase,
+        pais: e.pais.trim().toUpperCase(),
+        es_etf: e.esEtf ? 'si' : 'no',
+        moneda_subtipo: e.monedaSubtipo,
+        brokers: p.brokers_detectados.join(', '),
+        ocurrencias: p.ocurrencias,
+        estado: p.estado,
+        fuente: '',
+        referencia_adr_cedear: adrCedearLabel(p.ticker),
+        faltantes: glossaryGaps(p.ticker, '', e.clase, e.pais, e.esEtf),
+      });
+    }
+    return rows;
+  }, [metadata, pendienteList, confirmedEdits, edits]);
+
+  const exportGlossary = useCallback(async () => {
+    setExporting(true);
+    setError(null);
+    try {
+      await downloadGlossaryWorkbook(exportRows);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo exportar');
+    } finally {
+      setExporting(false);
+    }
+  }, [exportRows]);
+
+  const filteredAdrs = useMemo(() => {
+    const q = refSearch.trim().toLowerCase();
+    if (!q) return ADR_CATALOG;
+    return ADR_CATALOG.filter(
+      (r) =>
+        r.ticker.toLowerCase().includes(q) ||
+        r.nombre.toLowerCase().includes(q) ||
+        (r.ticker_local ?? '').toLowerCase().includes(q)
+    );
+  }, [refSearch]);
+
+  const filteredCedears = useMemo(() => {
+    const q = refSearch.trim().toLowerCase();
+    if (!q) return CEDEAR_CATALOG;
+    return CEDEAR_CATALOG.filter(
+      (r) =>
+        r.ticker.toLowerCase().includes(q) ||
+        r.nombre.toLowerCase().includes(q) ||
+        r.subyacente.toLowerCase().includes(q)
+    );
+  }, [refSearch]);
+
   return (
     <AdminOnly>
       <div className="space-y-6 max-w-6xl">
       <div>
         <h2 className="text-2xl font-bold tracking-tight">Glosario de tickers</h2>
         <p className="text-muted-foreground mt-1">
-          Tickers sin metadata confirmada pasan a pendientes tras cada parseo. Confirmá clase y segmento (MM ARS / MM USD) para fondos de liquidez mal clasificados.
+          Tickers sin metadata confirmada pasan a pendientes tras cada parseo. Exportá confirmados y pendientes para completarlos o auditarlos. El listado de ADRs y CEDEARs es una referencia, no el padrón oficial.
         </p>
       </div>
 
       <div className="flex flex-wrap gap-2 items-center">
         <Badge variant="secondary">{pendingCount} pendientes</Badge>
-        <Badge variant="outline">{Object.keys(metadata).length} en metadata</Badge>
+        <Badge variant="outline">{confirmedEntries.length} confirmados</Badge>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading || exporting}
+          onClick={() => void exportGlossary()}
+        >
+          {exporting ? 'Exportando…' : 'Exportar glosario (Excel)'}
+        </Button>
       </div>
 
       {error && (
@@ -423,7 +544,10 @@ export default function GlosarioPage() {
                     };
                     return (
                       <tr key={p.ticker} className="border-b border-border/40">
-                        <td className="p-2 font-mono font-bold align-middle">{p.ticker}</td>
+                        <td className="p-2 font-mono font-bold align-middle">
+                          {p.ticker}
+                          <RefBadge ticker={p.ticker} />
+                        </td>
                         <td className="p-2 text-muted-foreground max-w-[220px] truncate align-middle" title={p.descripcion_muestra}>
                           {p.descripcion_muestra}
                         </td>
@@ -570,7 +694,10 @@ export default function GlosarioPage() {
                     const claseInList = CLASE_LIST.includes(e.clase as ClaseActivo);
                     return (
                       <tr key={t} className="border-b border-border/30">
-                        <td className="p-2 font-mono font-semibold align-middle">{t}</td>
+                        <td className="p-2 font-mono font-semibold align-middle">
+                          {t}
+                          <RefBadge ticker={t} />
+                        </td>
                         <td className="p-2 align-middle">
                           <input
                             className="w-full min-w-[160px] max-w-[280px] h-8 rounded-md border bg-background px-2 text-xs"
@@ -679,6 +806,76 @@ export default function GlosarioPage() {
             </div>
           </CardContent>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">ADRs y CEDEARs</CardTitle>
+          <CardDescription>
+            {ADR_CATALOG.length} ADRs y {CEDEAR_CATALOG.length} CEDEARs de referencia. El mismo símbolo puede ser CEDEAR en BYMA y acción o ADR en un custodio offshore. También salen en el Excel.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-3">
+            <input
+              type="text"
+              placeholder="Buscar ticker o nombre…"
+              value={refSearch}
+              onChange={(e) => setRefSearch(e.target.value)}
+              className="h-9 w-64 rounded-md border bg-background px-3 text-sm"
+            />
+            <select
+              value={refKind}
+              onChange={(e) => setRefKind(e.target.value as 'adr' | 'cedear')}
+              className="h-9 rounded-md border bg-background px-3 text-sm"
+            >
+              <option value="cedear">CEDEARs ({filteredCedears.length})</option>
+              <option value="adr">ADRs ({filteredAdrs.length})</option>
+            </select>
+          </div>
+          <div className="overflow-auto max-h-[420px] border rounded-md">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-card border-b">
+                {refKind === 'adr' ? (
+                  <tr>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Ticker</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Nombre</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">País</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Ticker local BYMA</th>
+                  </tr>
+                ) : (
+                  <tr>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Ticker</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Nombre</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">País</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Tipo</th>
+                    <th className="text-left p-2 text-xs font-medium text-muted-foreground uppercase">Subyacente</th>
+                  </tr>
+                )}
+              </thead>
+              <tbody>
+                {refKind === 'adr'
+                  ? filteredAdrs.map((r) => (
+                      <tr key={r.ticker} className="border-b border-border/40">
+                        <td className="p-2 font-mono font-medium">{r.ticker}</td>
+                        <td className="p-2">{r.nombre}</td>
+                        <td className="p-2 font-mono">{r.pais}</td>
+                        <td className="p-2 font-mono text-muted-foreground">{r.ticker_local ?? '—'}</td>
+                      </tr>
+                    ))
+                  : filteredCedears.map((r) => (
+                      <tr key={r.ticker} className="border-b border-border/40">
+                        <td className="p-2 font-mono font-medium">{r.ticker}</td>
+                        <td className="p-2">{r.nombre}</td>
+                        <td className="p-2 font-mono">{r.pais}</td>
+                        <td className="p-2">{r.tipo}</td>
+                        <td className="p-2 font-mono text-muted-foreground">{r.subyacente}</td>
+                      </tr>
+                    ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
       </Card>
       </div>
     </AdminOnly>
